@@ -17,6 +17,10 @@ Vor jedem Pull Request (läuft auch in der CI):
 npm run lint && npx tsc --noEmit && npm test && npm run build
 ```
 
+## Betrieb auf dem NAS
+
+Merges auf `master` veröffentlichen ein Docker-Image, das sich auf dem NAS selbst aktualisiert: siehe `docs/deployment.md`.
+
 ## Aufbau
 
 - `src/lib/domain/` – reine Rechenlogik ohne React (Wechselkurse, Ledger). Berechnungen gehören hierher, nicht in Komponenten.

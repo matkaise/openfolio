@@ -1,0 +1,22 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	# Browser senden bei IP-Adressen keinen Servernamen
+	default_sni {$OPENFOLIO_IP}
+	pki {
+		ca local {
+			intermediate_lifetime 3000d
+		}
+	}
+}
+
+https://{$OPENFOLIO_IP}, https://{$OPENFOLIO_NAME} {
+	# Eigene Zertifizierungsstelle. Lange Laufzeit, damit eine Browser-Ausnahme nicht täglich verfällt
+	tls {
+		issuer internal {
+			lifetime 365d
+		}
+	}
+	reverse_proxy web:3000
+}

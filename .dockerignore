@@ -1,0 +1,16 @@
+# Allow list: only what the build needs, so personal exports can never end up in the image
+*
+!package.json
+!package-lock.json
+!next.config.ts
+!postcss.config.mjs
+!tsconfig.json
+!public
+!src
+**/__tests__
+**/*.test.ts
+**/*.test.tsx
+**/*.csv
+**/*.openfolio
+**/*.sqlite*
+**/.env*
