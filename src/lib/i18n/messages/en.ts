@@ -93,10 +93,9 @@ export const en: Messages = {
             more: 'More'
         },
         greeting: { morning: 'Good morning', day: 'Good afternoon', evening: 'Good evening' },
-        syncActiveTitle: 'Auto sync on',
-        syncActiveText: (count: number) => `${count} ${count === 1 ? 'broker' : 'brokers'} connected. Synced when the project opens.`,
-        connectTitle: 'Connect a broker',
-        connectText: 'Pick up new bookings automatically: DEGIRO folder, IBKR, Trading 212, comdirect.',
+        navGroups: { overview: 'Overview', data: 'Data' },
+        collapseSidebar: 'Collapse sidebar',
+        expandSidebar: 'Expand sidebar',
         displayCurrency: 'Display currency',
         addTransaction: 'Add',
         addEntriesTitle: 'Import or enter transactions',
@@ -113,7 +112,9 @@ export const en: Messages = {
             notSaved: 'not saved yet',
             saveNow: 'Save now',
             saved: 'Saved',
-            saveUnsaved: 'Save (unsaved changes)'
+            saveUnsaved: 'Save (unsaved changes)',
+            savedShort: (time: string) => `Saved · ${time}`,
+            unsavedShort: 'Not saved'
         },
         refreshMarket: 'Update prices and exchange rates',
         missingFx: (currencies: string, count: number) => (

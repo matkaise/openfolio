@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Loader2, LogOut, RefreshCw, Save, ShieldAlert } from 'lucide-react';
 import { useProjectActions, useProjectData, useProjectStore, useProjectStoreShallow } from '@/contexts/ProjectContext';
 import { findMissingFxCurrencies } from '@/lib/domain/fx/rates';
 import { repairProjectSecurities, securityNeedsSync } from '@/lib/marketDataService';
@@ -14,7 +14,7 @@ import { useT } from '@/lib/i18n';
 // Each subscribes to its own slice of the project store, so a progress tick or a save
 // re-renders only these small components and not the pages.
 
-/** "Ungespeicherte Änderungen" or "Verschlüsselt · 14:02 gespeichert". */
+/** File state for the sidebar: a short line ("Gespeichert · 14:02") and the full detail for tooltips. */
 const useFileStatus = () => {
     const { fileName, isModified, encryptionStatus, lastSavedAt } = useProjectStoreShallow((state) => ({
         fileName: state.fileName,
@@ -25,27 +25,52 @@ const useFileStatus = () => {
     const t = useT();
     const formatters = useFormatters();
     const savedTime = lastSavedAt ? formatters.time(lastSavedAt) : null;
+    const encryption = encryptionStatus === 'encrypted' ? t.shell.file.encrypted : t.shell.file.unencrypted;
     const detail = isModified
         ? t.shell.file.unsaved
-        : `${encryptionStatus === 'encrypted' ? t.shell.file.encrypted : t.shell.file.unencrypted} · ${savedTime ? t.shell.file.savedAt(savedTime) : t.shell.file.notSaved}`;
-    return { name: fileName || t.shell.file.untitled, detail, isModified, t };
+        : `${encryption} · ${savedTime ? t.shell.file.savedAt(savedTime) : t.shell.file.notSaved}`;
+    const short = isModified || !savedTime ? t.shell.file.unsavedShort : t.shell.file.savedShort(savedTime);
+    const name = fileName || t.shell.file.untitled;
+    // A new project has never been written to disk, so saving stays offered until it has.
+    const canSave = isModified || !savedTime;
+    return { name, detail, short, tooltip: `${name} · ${detail}`, isModified, canSave, t };
 };
 
-export const FileStatusCard = ({ onClose }: { onClose: () => void }) => {
+export const FileStatusCard = ({ onClose, collapsed = false }: { onClose: () => void; collapsed?: boolean }) => {
     const { saveProject } = useProjectActions();
     const file = useFileStatus();
     const { t } = file;
-    return (
-        <div className="app-file">
-            <button type="button" className="app-file-main" onClick={() => void saveProject()} title={file.isModified ? t.shell.file.saveNow : t.shell.file.saved}>
-                <span className={file.isModified ? 'app-live is-warn' : 'app-live'} aria-hidden="true" />
-                <span className="app-file-text">
-                    <span className="app-file-name">{file.name}</span>
-                    <span className="app-file-meta">{file.detail}</span>
-                </span>
+    const liveClass = file.isModified ? 'app-live is-warn' : 'app-live';
+
+    if (collapsed) {
+        return (
+            <button
+                type="button"
+                className="app-nav-item"
+                onClick={() => void saveProject()}
+                aria-label={file.canSave ? `${t.shell.file.saveNow} · ${file.tooltip}` : file.tooltip}
+                title={file.tooltip}
+            >
+                <Save size={19} aria-hidden="true" className="app-nav-icon" />
+                <span className={`${liveClass} is-pip`} aria-hidden="true" />
             </button>
-            <button type="button" className="app-file-close" onClick={onClose} aria-label={t.shell.closeProject} title={t.shell.closeProject}>
-                <LogOut size={15} />
+        );
+    }
+
+    return (
+        <div className="app-file" title={file.tooltip}>
+            <span className={liveClass} aria-hidden="true" />
+            <span className="app-file-text">
+                <span className="app-file-name">{file.name}</span>
+                <span className={file.isModified ? 'app-file-meta is-warn' : 'app-file-meta'}>{file.short}</span>
+            </span>
+            {file.canSave && (
+                <button type="button" className="app-file-btn is-save" onClick={() => void saveProject()} aria-label={t.shell.file.saveNow} title={t.shell.file.saveNow}>
+                    <Save size={17} aria-hidden="true" />
+                </button>
+            )}
+            <button type="button" className="app-file-btn is-close" onClick={onClose} aria-label={t.shell.closeProject} title={t.shell.closeProject}>
+                <LogOut size={16} aria-hidden="true" />
             </button>
         </div>
     );

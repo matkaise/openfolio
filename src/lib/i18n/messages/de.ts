@@ -95,10 +95,9 @@ export const de = {
             more: 'Mehr'
         },
         greeting: { morning: 'Guten Morgen', day: 'Guten Tag', evening: 'Guten Abend' },
-        syncActiveTitle: 'Auto-Sync aktiv',
-        syncActiveText: (count: number) => `${count} Broker verbunden. Abgleich beim Öffnen des Projekts.`,
-        connectTitle: 'Broker verbinden',
-        connectText: 'Neue Buchungen automatisch übernehmen: DEGIRO-Ordner, IBKR, Trading 212, comdirect.',
+        navGroups: { overview: 'Übersicht', data: 'Daten' },
+        collapseSidebar: 'Seitenleiste einklappen',
+        expandSidebar: 'Seitenleiste ausklappen',
         displayCurrency: 'Anzeigewährung',
         addTransaction: 'Hinzufügen',
         addEntriesTitle: 'Buchungen importieren oder manuell erfassen',
@@ -115,7 +114,9 @@ export const de = {
             notSaved: 'noch nicht gespeichert',
             saveNow: 'Jetzt speichern',
             saved: 'Gespeichert',
-            saveUnsaved: 'Speichern (ungespeicherte Änderungen)'
+            saveUnsaved: 'Speichern (ungespeicherte Änderungen)',
+            savedShort: (time: string) => `Gespeichert · ${time}`,
+            unsavedShort: 'Nicht gespeichert'
         },
         refreshMarket: 'Kurse und Wechselkurse aktualisieren',
         missingFx: (currencies: string, count: number) => (
