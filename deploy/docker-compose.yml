@@ -1,0 +1,50 @@
+# Openfolio auf dem NAS: fertiges Image aus der GitHub Container Registry, kein Build.
+# Anleitung: docs/deployment.md
+name: openfolio
+
+services:
+  web:
+    image: ghcr.io/matkaise/openfolio:latest
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=1000,gid=1000
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    labels:
+      - com.centurylinklabs.watchtower.scope=openfolio
+
+  # HTTPS ist Pflicht: Dateizugriff und Zufalls-IDs gibt der Browser nur auf sicheren Seiten frei.
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      OPENFOLIO_IP: ${OPENFOLIO_IP:?OPENFOLIO_IP fehlt}
+      OPENFOLIO_NAME: ${OPENFOLIO_NAME:-openfolio.local}
+    # Keine Anmeldung: nur an die LAN-Adresse binden, nie 0.0.0.0
+    ports:
+      - '${OPENFOLIO_IP}:${OPENFOLIO_PORT:-8444}:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    mem_limit: 128m
+    depends_on:
+      web: { condition: service_healthy }
+
+  # Sucht alle 5 Minuten nach einem neuen Image und aktualisiert nur den Container "web"
+  updater:
+    image: nickfedor/watchtower:1.18.0
+    restart: unless-stopped
+    command: --interval 300 --cleanup --scope openfolio
+    environment:
+      TZ: Europe/Zurich
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    mem_limit: 128m
+    labels:
+      - com.centurylinklabs.watchtower.scope=openfolio
+
+volumes:
+  caddy-data:
