@@ -26,7 +26,7 @@ import { useT } from '@/lib/i18n';
 import { useFormatters } from '@/components/ui/useFormatters';
 import { normalizeWealthGoalSettings } from '@/lib/wealthGoalUtils';
 import { type AnalysisCache } from '@/types/portfolioView';
-import { AppSidebar, type ShellNavItem } from '@/components/shell/AppSidebar';
+import { AppSidebar, type ShellNavGroup, type ShellNavItem } from '@/components/shell/AppSidebar';
 import { SecuritySearch } from '@/components/shell/SecuritySearch';
 import { getBrokerConnections } from '@/lib/brokers/connections';
 import { calculateProjectHoldings, selectCalculationTransactions } from '@/lib/portfolioSelectors';
@@ -41,14 +41,16 @@ import { TanDialog } from '@/components/brokers/TanDialog';
 import { getTransactions } from '@/lib/domain/ledger/store';
 
 const NAV_ITEMS = [
-  { key: 'Dashboard', icon: LayoutDashboard },
-  { key: 'Portfolio', icon: Wallet },
-  { key: 'Analyse', icon: PieChart },
-  { key: 'Dividenden', icon: Calendar },
-  { key: 'Transaktionen', icon: FileText },
-  { key: 'Datenquellen', icon: Database },
-  { key: 'Broker', icon: FolderSync }
+  { key: 'Dashboard', icon: LayoutDashboard, group: 'overview' },
+  { key: 'Portfolio', icon: Wallet, group: 'overview' },
+  { key: 'Analyse', icon: PieChart, group: 'overview' },
+  { key: 'Dividenden', icon: Calendar, group: 'overview' },
+  { key: 'Transaktionen', icon: FileText, group: 'data' },
+  { key: 'Datenquellen', icon: Database, group: 'data' },
+  { key: 'Broker', icon: FolderSync, group: 'data' }
 ] as const;
+
+const NAV_GROUPS = ['overview', 'data'] as const;
 
 type NavKey = (typeof NAV_ITEMS)[number]['key'];
 type TabKey = NavKey | 'Import' | 'Einstellungen';
@@ -241,13 +243,19 @@ export default function PortfolioApp() {
   };
 
   const brokerConnections = getBrokerConnections(project);
-  const navItems: ShellNavItem[] = NAV_ITEMS.map((item) => ({
+  const toNavItem = (item: (typeof NAV_ITEMS)[number]): ShellNavItem => ({
     key: item.key,
     label: t.shell.nav[item.key],
     icon: item.icon,
     badge: item.key === 'Portfolio' ? holdingsCount : item.key === 'Broker' ? brokerConnections.length : undefined
+  });
+  const settingsItem: ShellNavItem = { key: 'Einstellungen', label: t.shell.nav.Einstellungen, icon: Settings };
+  const navGroups: ShellNavGroup[] = NAV_GROUPS.map((group) => ({
+    key: group,
+    label: t.shell.navGroups[group],
+    items: NAV_ITEMS.filter((item) => item.group === group).map(toNavItem)
   }));
-  navItems.push({ key: 'Einstellungen', label: t.shell.nav.Einstellungen, icon: Settings });
+  const navItems: ShellNavItem[] = [...NAV_ITEMS.map(toNavItem), settingsItem];
   const hour = shellNow.getHours();
   const greeting = hour < 11 ? t.shell.greeting.morning : hour < 18 ? t.shell.greeting.day : t.shell.greeting.evening;
   const mobileMainKeys: readonly TabKey[] = MOBILE_MAIN_KEYS;
@@ -259,23 +267,11 @@ export default function PortfolioApp() {
       <div className="app-glow app-glow-2" aria-hidden="true" />
 
       <AppSidebar
-        items={navItems}
+        groups={navGroups}
+        footerItems={[settingsItem]}
         activeKey={activeTab}
         onNavigate={(key) => handleTabChange(key as TabKey)}
-        sync={brokerConnections.length > 0
-          ? {
-            title: t.shell.syncActiveTitle,
-            text: t.shell.syncActiveText(brokerConnections.length),
-            ok: true,
-            onClick: () => handleTabChange('Broker')
-          }
-          : {
-            title: t.shell.connectTitle,
-            text: t.shell.connectText,
-            ok: false,
-            onClick: () => handleTabChange('Broker')
-          }}
-        fileStatus={<FileStatusCard onClose={handleCloseProject} />}
+        renderFileStatus={(collapsed) => <FileStatusCard onClose={handleCloseProject} collapsed={collapsed} />}
       />
 
       <main className="app-main">

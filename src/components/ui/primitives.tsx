@@ -70,33 +70,51 @@ export const Avatar = ({ seed, label, size = 44 }: { seed: string; label: string
     );
 };
 
-/** Donut via conic-gradient with small gaps between the segments. */
-export const Donut = ({ segments, centerValue, centerLabel, size = 150 }: {
+/** Donut as SVG ring segments with small gaps between them (anti-aliased, unlike a conic-gradient). */
+export const Donut = ({ segments, centerValue, centerLabel, size = 150, thickness = 22 }: {
     segments: { label: string; value: number; color: string }[];
     centerValue: React.ReactNode;
     centerLabel: string;
     size?: number;
+    thickness?: number;
 }) => {
     const total = segments.reduce((sum, s) => sum + Math.max(0, s.value), 0);
-    const gap = segments.length > 1 ? 0.8 : 0;
-    let acc = 0;
-    const stops: string[] = [];
-    segments.forEach((segment) => {
-        const share = total > 0 ? (Math.max(0, segment.value) / total) * 100 : 0;
-        const from = acc;
-        const to = acc + share;
-        stops.push(`${segment.color} ${from.toFixed(2)}% ${Math.max(from, to - gap).toFixed(2)}%`);
-        if (gap) stops.push(`transparent ${Math.max(from, to - gap).toFixed(2)}% ${to.toFixed(2)}%`);
-        acc = to;
-    });
+    const radius = (size - thickness) / 2;
+    const circumference = 2 * Math.PI * radius;
+    const visible = segments.filter((s) => s.value > 0);
+    const gap = visible.length > 1 ? 3 : 0;
+    const lengths = visible.map((segment) => (total > 0 ? (segment.value / total) * circumference : 0));
+    const arcs = visible.map((segment, index) => ({
+        key: segment.label,
+        color: segment.color,
+        start: lengths.slice(0, index).reduce((sum, length) => sum + length, 0),
+        length: Math.max(0, lengths[index] - gap)
+    }));
+    const center = size / 2;
     return (
         <div
             className="ui-donut"
             role="img"
             aria-label={`${centerLabel}: ${segments.map((s) => `${s.label} ${total > 0 ? ((s.value / total) * 100).toFixed(1) : 0} %`).join(', ')}`}
-            style={{ width: size, height: size, background: total > 0 ? `conic-gradient(${stops.join(', ')})` : 'var(--surface2)' }}
+            style={{ width: size, height: size }}
         >
-            <div className="ui-donut-hole">
+            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" style={{ transform: 'rotate(-90deg)' }}>
+                <circle cx={center} cy={center} r={radius} fill="none" stroke="var(--surface2)" strokeWidth={thickness} />
+                {arcs.map((arc) => (
+                    <circle
+                        key={arc.key}
+                        cx={center}
+                        cy={center}
+                        r={radius}
+                        fill="none"
+                        stroke={arc.color}
+                        strokeWidth={thickness}
+                        strokeDasharray={`${arc.length} ${circumference - arc.length}`}
+                        strokeDashoffset={-arc.start}
+                    />
+                ))}
+            </svg>
+            <div className="ui-donut-hole" style={{ inset: thickness }}>
                 <div className="ui-donut-value">{centerValue}</div>
                 <div className="ui-donut-label">{centerLabel}</div>
             </div>
