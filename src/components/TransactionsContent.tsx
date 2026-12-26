@@ -11,13 +11,13 @@ import { Button, CardHeader, EmptyState, Field, GlassCard, IconButton, IconTile,
 import { Modal } from '@/components/ui/Modal';
 import { filterTransactionsByPortfolio } from '@/lib/portfolioSelectors';
 import { getCurrencyOptions } from '@/lib/fxUtils';
-import { applyManualCashEntryToExplicitHistory } from '@/lib/cashAccountUtils';
 import { movementTypeLabel, transactionTypeLabel } from '@/lib/labels';
 import { useT } from '@/lib/i18n';
 import { summarizeCashMovements, summarizeTransactions } from '@/lib/transactionSummary';
 import { type DeletedTxEntry, type TransactionLike } from '@/types/portfolioView';
 import { type CashMovement, type Transaction } from '@/types/domain';
-import { addTransactions, getCashMovements, getTransactions, hasTransaction, removeTransaction, updateTransaction } from '@/lib/domain/ledger/store';
+import { getCashMovements } from '@/lib/domain/ledger/store';
+import { bookTransaction, replaceTransaction, unbookTransaction } from '@/lib/projectEdits';
 import { initialPricePerShare, resolveEditedAmount } from '@/lib/transactionEdit';
 
 const EDITABLE_TYPES: Transaction['type'][] = ['Buy', 'Sparplan_Buy', 'Sell', 'Dividend', 'Tax', 'Fee', 'Interest', 'Deposit', 'Withdrawal'];
@@ -328,19 +328,7 @@ export const TransactionsContent = ({ selectedPortfolioIds }: { selectedPortfoli
   const handleDeleteTransaction = (target: TransactionLike) => {
     if (!updateProject) return;
 
-    updateProject((prev) => ({
-      ...removeTransaction(prev, target.id),
-      cashAccounts: applyManualCashEntryToExplicitHistory(
-        prev.cashAccounts,
-        target.portfolioId,
-        target as Transaction,
-        {
-          multiplier: -1,
-          portfolioName: target.portfolioId ? portfolioNameById[target.portfolioId] : undefined
-        }
-      ),
-      modified: new Date().toISOString()
-    }));
+    updateProject((prev) => unbookTransaction(prev, target as Transaction));
 
     const entry = { tx: target, deletedAt: new Date().toISOString() };
     setDeletedTxs((prev) => [entry, ...prev.filter((e) => e.tx.id !== target.id)]);
@@ -350,21 +338,7 @@ export const TransactionsContent = ({ selectedPortfolioIds }: { selectedPortfoli
   const handleRestoreTransaction = (entry: DeletedTxEntry) => {
     if (!updateProject) return;
 
-    updateProject((prev) => ({
-      ...(hasTransaction(prev, entry.tx.id) ? prev : addTransactions(prev, [entry.tx as Transaction])),
-      cashAccounts: hasTransaction(prev, entry.tx.id)
-        ? prev.cashAccounts
-        : applyManualCashEntryToExplicitHistory(
-          prev.cashAccounts,
-          entry.tx.portfolioId,
-          entry.tx as Transaction,
-          {
-            multiplier: 1,
-            portfolioName: entry.tx.portfolioId ? portfolioNameById[entry.tx.portfolioId] : undefined
-          }
-        ),
-      modified: new Date().toISOString()
-    }));
+    updateProject((prev) => bookTransaction(prev, entry.tx as Transaction));
 
     setDeletedTxs((prev) => prev.filter((e) => e.tx.id !== entry.tx.id));
     setToastEntry(null);
@@ -538,38 +512,7 @@ export const TransactionsContent = ({ selectedPortfolioIds }: { selectedPortfoli
         onClose={() => setEditingTx(null)}
         onSave={(updated) => {
           if (!updateProject) return;
-          updateProject((prev) => {
-            const existing = getTransactions(prev).find((t) => t.id === updated.id);
-            let nextCashAccounts = prev.cashAccounts;
-
-            if (existing) {
-              nextCashAccounts = applyManualCashEntryToExplicitHistory(
-                nextCashAccounts,
-                existing.portfolioId,
-                existing,
-                {
-                  multiplier: -1,
-                  portfolioName: existing.portfolioId ? portfolioNameById[existing.portfolioId] : undefined
-                }
-              );
-            }
-
-            nextCashAccounts = applyManualCashEntryToExplicitHistory(
-              nextCashAccounts,
-              updated.portfolioId,
-              updated as Transaction,
-              {
-                multiplier: 1,
-                portfolioName: updated.portfolioId ? portfolioNameById[updated.portfolioId] : undefined
-              }
-            );
-
-            return {
-              ...updateTransaction(prev, updated as Transaction),
-              cashAccounts: nextCashAccounts,
-              modified: new Date().toISOString()
-            };
-          });
+          updateProject((prev) => replaceTransaction(prev, updated as Transaction));
           setEditingTx(null);
         }}
         onDelete={(target) => {

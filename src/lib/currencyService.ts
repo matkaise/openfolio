@@ -1,5 +1,6 @@
 import { FxData, CurrencyHistory } from '@/types/domain';
 import { parseEcbResponse } from '@/lib/schemas/api';
+import { apiUrl } from '@/lib/apiBase';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('CurrencyService');
@@ -33,7 +34,7 @@ export const CurrencyService = {
         log.info(`Starting ${mode} sync...`);
 
         try {
-            const res = await fetch(`/api/ecb?mode=${mode}`);
+            const res = await fetch(apiUrl(`/api/ecb?mode=${mode}`));
             if (!res.ok) throw new Error('Proxy fetch failed');
 
             const result = parseEcbResponse(await res.json());

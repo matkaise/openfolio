@@ -1,3 +1,4 @@
+import { apiUrl } from '@/lib/apiBase';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('TickerSearch');
@@ -24,7 +25,7 @@ export const searchCompanyMatches = async (query: string): Promise<CompanyMatch[
     const trimmed = query.trim();
     if (!trimmed) return [];
     try {
-        const res = await fetch('/api/ticker-search', {
+        const res = await fetch(apiUrl('/api/ticker-search'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: trimmed })
@@ -42,7 +43,7 @@ export const resolveTicker = async (input: string, options?: { currency?: string
     const trimmed = input.trim();
     if (!trimmed) return null;
     try {
-        const res = await fetch('/api/resolve-ticker', {
+        const res = await fetch(apiUrl('/api/resolve-ticker'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

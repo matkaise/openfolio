@@ -20,8 +20,30 @@ import { useNotifications } from '@/components/ui/notifications';
 import { createLogger } from '@/lib/logger';
 import { bookingPortfolioIds } from '@/lib/domain/ledger/store';
 import { getT } from '@/lib/i18n';
+import { deleteServerProject, fetchServerStorage, ServerSession, type ServerProjectInfo } from '@/lib/sync/serverSession';
 
 const log = createLogger('Project');
+
+const AUTOSAVE_DELAY_MS = 800;
+/** How often an open project asks the server for changes by agents or other windows. */
+const SERVER_POLL_MS = 5000;
+const LAST_PROJECT_KEY = 'openfolio:lastProject';
+
+const rememberProject = (id: string | null) => {
+    try {
+        if (id) window.localStorage.setItem(LAST_PROJECT_KEY, id); else window.localStorage.removeItem(LAST_PROJECT_KEY);
+    } catch {
+        // Blocked storage: the launcher shows the list instead
+    }
+};
+
+const rememberedProject = (): string | null => {
+    try {
+        return window.localStorage.getItem(LAST_PROJECT_KEY);
+    } catch {
+        return null;
+    }
+};
 
 const ensurePortfoliosFromData = (project: ProjectData): ProjectData => {
     if ((project.portfolios || []).length > 0) {
@@ -55,6 +77,11 @@ export interface ProjectActions {
     openProject: (options?: {
         requestPassword?: (reason: 'required' | 'invalid') => Promise<string | null>;
     }) => Promise<void>;
+    /** Opens a project of the server database. */
+    openServerProject: (id: string) => Promise<void>;
+    deleteServerProject: (id: string) => Promise<void>;
+    /** Downloads the open project as an .openfolio file. */
+    exportProject: () => Promise<void>;
     saveProject: () => Promise<void>;
     saveProjectAs: () => Promise<void>;
     /** Resolves false if the user kept the project open. */
@@ -118,6 +145,8 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         window.addEventListener('beforeunload', handler);
         return () => window.removeEventListener('beforeunload', handler);
     }, [store]);
+
+    const serverSessionRef = useRef<ServerSession | null>(null);
 
     const setSqliteSession = useCallback((nextSession: SqliteProjectSession | null) => {
         if (sqliteSessionRef.current === nextSession) return;
@@ -216,11 +245,37 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         }
     }, [store]);
 
+    const startServerSession = useCallback((session: ServerSession, project: ProjectData) => {
+        serverSessionRef.current = session;
+        fileHandleRef.current = null;
+        encryptionKeyRef.current = null;
+        setSqliteSession(null);
+        sessionRef.current += 1;
+        rememberProject(session.id);
+        const data = ensurePortfoliosFromData(project);
+        store.getState().loadProject(data, {
+            fileName: data.name,
+            lastSavedAt: new Date().toISOString(),
+            isModified: data !== project
+        });
+        void performSync(data);
+    }, [performSync, setSqliteSession, store]);
+
     const newProject = useCallback(async (options?: { name?: string; password?: string; data?: ProjectData; fileName?: string }) => {
         const created = options?.data ?? createEmptyProject(options?.name || 'Mein Portfolio');
         // Not trimmed: opening does not trim either, and " secret " must unlock what it locked.
         // An empty string means "no password"; spaces alone are a (weak) password, not "none".
         const password = options?.password;
+        if (store.getState().storage === 'server') {
+            try {
+                const { session, project } = await ServerSession.create(created);
+                startServerSession(session, project);
+            } catch (error) {
+                log.error('Failed to create project:', error);
+                notify({ tone: 'error', title: getT().services.project.saveFailed, message: error instanceof Error ? error.message : '' });
+            }
+            return;
+        }
         encryptionKeyRef.current = password ? await createProjectKey(password) : null;
         fileHandleRef.current = null;
         setSqliteSession(null);
@@ -232,7 +287,7 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         });
 
         void performSync(created);
-    }, [performSync, setSqliteSession, store]);
+    }, [notify, performSync, setSqliteSession, startServerSession, store]);
 
     const openProject = useCallback(async (options?: {
         requestPassword?: (reason: 'required' | 'invalid') => Promise<string | null>;
@@ -281,6 +336,16 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
                     }
                     throw error;
                 }
+            }
+
+            if (store.getState().storage === 'server') {
+                // The file is only the source: the project goes into the database, complete with its history
+                const { sqliteSession } = opened;
+                const complete = sqliteSession && opened.hasLazyPayload ? await sqliteSession.hydrateHeavyData(opened.project) : opened.project;
+                sqliteSession?.close();
+                const { session, project } = await ServerSession.create(complete);
+                startServerSession(session, project);
+                return;
             }
 
             const data = ensurePortfoliosFromData(opened.project);
@@ -359,7 +424,7 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
             log.error('Failed to open project:', err);
             notify({ tone: 'error', title: getT().services.project.openFailed, message });
         }
-    }, [notify, performSync, setSqliteSession, store]);
+    }, [notify, performSync, setSqliteSession, startServerSession, store]);
 
     /** Records a finished save: timestamp on the project, and "saved" unless it changed meanwhile. */
     const markSaved = useCallback((modified: string, clean: boolean, file?: { name: string }) => {
@@ -431,8 +496,38 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         }
     }, [markSaved, notify, serializeForSave, store, writeCurrent, writeToHandle]);
 
+    const syncErrorShownRef = useRef(false);
+
+    /** Server storage: sends own edits and takes over those of agents and other windows. */
+    const syncWithServer = useCallback(async () => {
+        const session = serverSessionRef.current;
+        const { project, revisions } = store.getState();
+        if (!session || !project) return;
+        try {
+            let merge = (latest: ProjectData) => latest;
+            const { clean } = await revisions.save(async () => {
+                merge = await session.exchange(project);
+            });
+            if (serverSessionRef.current !== session) return;
+            const { touchProject, setStatus } = store.getState();
+            touchProject(merge);
+            syncErrorShownRef.current = false;
+            setStatus({
+                fileName: store.getState().project?.name ?? null,
+                ...(clean && store.getState().isModified ? { isModified: false, lastSavedAt: new Date().toISOString() } : {})
+            });
+        } catch (error) {
+            log.error('Server sync failed:', error);
+            // The project stays marked as unsaved and the next poll tries again: one message is enough
+            if (serverSessionRef.current !== session || syncErrorShownRef.current || !store.getState().isModified) return;
+            syncErrorShownRef.current = true;
+            notify({ tone: 'error', title: getT().services.project.saveFailed, message: getT().services.project.serverRetry });
+        }
+    }, [notify, store]);
+
     const saveNow = useCallback(async () => {
         if (!store.getState().project) return;
+        if (serverSessionRef.current) return syncWithServer();
 
         const fileHandle = fileHandleRef.current;
         if (!fileHandle) {
@@ -453,12 +548,87 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
             const message = err instanceof Error ? err.message : 'Unbekannter Fehler';
             notify({ tone: 'error', title: getT().services.project.saveFailed, message });
         }
-    }, [markSaved, notify, saveAsNow, store, writeCurrent, writeToHandle]);
+    }, [markSaved, notify, saveAsNow, store, syncWithServer, writeCurrent, writeToHandle]);
 
     const saveProjectAs = useCallback(() => enqueueSave(saveAsNow), [enqueueSave, saveAsNow]);
     const saveProject = useCallback(() => enqueueSave(saveNow), [enqueueSave, saveNow]);
 
+    // Server storage saves by itself: shortly after an edit, and it looks for changes by others
+    useEffect(() => {
+        let timer: number | undefined;
+        const unsubscribe = store.subscribe((state) => state.project, () => {
+            if (!serverSessionRef.current || !store.getState().isModified) return;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => void saveProject(), AUTOSAVE_DELAY_MS);
+        });
+        const poll = () => {
+            if (serverSessionRef.current && (document.visibilityState === 'visible' || store.getState().isModified)) void saveProject();
+        };
+        const interval = window.setInterval(poll, SERVER_POLL_MS);
+        document.addEventListener('visibilitychange', poll);
+        return () => {
+            unsubscribe();
+            window.clearTimeout(timer);
+            window.clearInterval(interval);
+            document.removeEventListener('visibilitychange', poll);
+        };
+    }, [saveProject, store]);
+
+    const openServerProject = useCallback(async (id: string) => {
+        try {
+            const { session, project } = await ServerSession.open(id);
+            startServerSession(session, project);
+        } catch (error) {
+            log.error('Failed to open project:', error);
+            notify({ tone: 'error', title: getT().services.project.serverOpenFailed, message: error instanceof Error ? error.message : '' });
+        }
+    }, [notify, startServerSession]);
+
+    const loadStorage = useCallback(async (): Promise<ServerProjectInfo[]> => {
+        const { storage, projects } = await fetchServerStorage();
+        store.getState().setStorage(storage, projects);
+        return projects;
+    }, [store]);
+
+    const removeServerProject = useCallback(async (id: string) => {
+        try {
+            await deleteServerProject(id);
+            await loadStorage();
+        } catch (error) {
+            log.error('Failed to delete project:', error);
+            notify({ tone: 'error', title: getT().services.project.deleteFailed, message: error instanceof Error ? error.message : '' });
+        }
+    }, [loadStorage, notify]);
+
+    const exportProject = useCallback(async () => {
+        const { project } = store.getState();
+        if (!project) return;
+        const name = `${project.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Portfolio'}.openfolio`;
+        const { data, sqliteSession } = await serializeProjectForFile(name, project, null);
+        sqliteSession?.close();
+        downloadFile(data, name);
+    }, [store]);
+
+    // Where projects live is a property of the installation; reopen the last one after a reload
+    useEffect(() => {
+        let cancelled = false;
+        loadStorage()
+            .then(async (projects) => {
+                const last = rememberedProject();
+                if (!cancelled && !store.getState().project && projects.some(({ id }) => id === last)) await openServerProject(last!);
+            })
+            .catch((error) => log.error('Failed to read the storage mode:', error))
+            .finally(() => {
+                if (!cancelled) store.getState().setStorageReady();
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [loadStorage, openServerProject, store]);
+
     const closeProject = useCallback(async () => {
+        // Server storage: send the last edits; only if that fails there is something to ask
+        if (serverSessionRef.current) await saveProject();
         if (store.getState().isModified) {
             const ok = await confirm({
                 title: getT().services.project.closeTitle,
@@ -473,8 +643,13 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         setSqliteSession(null);
         sessionRef.current += 1;
         store.getState().closeProject();
+        if (serverSessionRef.current) {
+            serverSessionRef.current = null;
+            rememberProject(null);
+            void loadStorage().catch((error) => log.error('Failed to read the projects:', error));
+        }
         return true;
-    }, [confirm, setSqliteSession, store]);
+    }, [confirm, loadStorage, saveProject, setSqliteSession, store]);
 
     const updateProject = useCallback((updater: (prev: ProjectData) => ProjectData) => {
         store.getState().updateProject(updater);
@@ -515,6 +690,9 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
     const actions = useMemo<ProjectActions>(() => ({
         newProject,
         openProject,
+        openServerProject,
+        deleteServerProject: removeServerProject,
+        exportProject,
         saveProject,
         saveProjectAs,
         closeProject,
@@ -522,7 +700,7 @@ export const ProjectProvider = ({ children }: { children: ReactNode }) => {
         syncFx,
         syncMarket,
         syncAll
-    }), [newProject, openProject, saveProject, saveProjectAs, closeProject, updateProject, syncFx, syncMarket, syncAll]);
+    }), [newProject, openProject, openServerProject, removeServerProject, exportProject, saveProject, saveProjectAs, closeProject, updateProject, syncFx, syncMarket, syncAll]);
 
     return (
         <ProjectStoreContext.Provider value={store}>

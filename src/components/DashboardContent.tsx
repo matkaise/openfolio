@@ -7,7 +7,7 @@ import { buildMwrSeries, normalizeInvestedForExplicitCash, smoothPerformanceSeri
 import { selectCalculationTransactions, calculateProjectHoldings, filterCashAccountsByPortfolio } from '@/lib/portfolioSelectors';
 import { convertCurrency } from '@/lib/fxUtils';
 import { resolveWealthGoalSource } from '@/lib/wealthGoalUtils';
-import { replayCash } from '@/lib/cashModel';
+import { assetClassOf, currentCashBalance, sliceHistoryByRange, type AssetClass } from '@/lib/portfolioReport';
 import { useProjectActions, useProjectData } from '@/contexts/ProjectContext';
 import { Avatar, CardHeader, Chip, Donut, GlassCard, Kpi, Pill, Segmented, toneOf } from '@/components/ui/primitives';
 import { useFormatters } from '@/components/ui/useFormatters';
@@ -17,52 +17,11 @@ import { HeroChart } from '@/components/dashboard/HeroChart';
 import { annualizedReturnFromHistory } from '@/lib/domain/performance/xirr';
 import { getBrokerConnections } from '@/lib/brokers/connections';
 import type { BrokerConnection, Security, Transaction } from '@/types/domain';
-import { parseCalendarDay, parseDateOnlyUTC, splitFactorAfter } from '@/lib/dateUtils';
+import { parseCalendarDay, splitFactorAfter } from '@/lib/dateUtils';
 import { currencySymbol, parseTypedAmount } from '@/lib/format';
 import { type DividendHistoryEntry, type EventEntry, type TransactionLike, type UpcomingDividendEntry } from '@/types/portfolioView';
 
 const EMPTY_HISTORY: { date: string; value: number; invested: number; dividend: number }[] = [];
-
-const sliceHistoryByRange = (
-  history: { date: string; value: number; invested: number; dividend: number }[],
-  range: string
-) => {
-  if (!history.length || range === 'MAX') return history;
-
-  const endDate = parseDateOnlyUTC(history[history.length - 1].date);
-  let startDate = new Date(endDate);
-
-  switch (range) {
-    case '1W':
-      startDate.setUTCDate(startDate.getUTCDate() - 7);
-      break;
-    case '1M':
-      startDate.setUTCMonth(startDate.getUTCMonth() - 1);
-      break;
-    case '6M':
-      startDate.setUTCMonth(startDate.getUTCMonth() - 6);
-      break;
-    case 'YTD':
-      startDate = new Date(Date.UTC(endDate.getUTCFullYear(), 0, 1));
-      break;
-    case '1J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 1);
-      break;
-    case '3J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 3);
-      break;
-    case '5J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 5);
-      break;
-    default:
-      return history;
-  }
-
-  const startMs = startDate.getTime();
-  const startIndex = history.findIndex((point) => parseDateOnlyUTC(point.date).getTime() >= startMs);
-  if (startIndex <= 0) return history;
-  return history.slice(startIndex);
-};
 
 type DashboardProps = {
   timeRange: string;
@@ -94,20 +53,6 @@ const relativeTime = (t: Messages, iso: string | undefined, nowMs: number) => {
   return t.dashboard.synced.days(Math.round(hours / 24));
 };
 
-type AssetClass = keyof Messages['assetClasses'];
-// Yahoo quote types and our own security types
-const ASSET_CLASS_BY_TYPE: Record<string, AssetClass> = {
-  EQUITY: 'stocks',
-  STOCK: 'stocks',
-  ETF: 'etfs',
-  CRYPTOCURRENCY: 'crypto',
-  CRYPTO: 'crypto',
-  MUTUALFUND: 'funds',
-  FUND: 'funds',
-  FUTURE: 'derivatives',
-  INDEX: 'indices',
-  CURRENCY: 'currencies'
-};
 const ASSET_CLASS_COLORS: Record<AssetClass, string> = {
   stocks: 'var(--c2)',
   etfs: 'var(--c1)',
@@ -221,27 +166,9 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
     ? latestKpiHistoryPoint.value
     : holdings.reduce((sum, h) => sum + h.value, 0);
 
-  const cashBalance = useMemo(() => {
-    if (!project) return 0;
-
-    const cashAccountsWithHistory = filteredCashAccounts.filter(
-      (account) => account.balanceHistory && Object.keys(account.balanceHistory).length > 0
-    );
-
-    if (cashAccountsWithHistory.length > 0) {
-      return cashAccountsWithHistory.reduce((sum, account) => {
-        const dates = Object.keys(account.balanceHistory || {}).sort();
-        if (dates.length === 0) return sum;
-        const latestDate = dates[dates.length - 1];
-        const balance = account.balanceHistory?.[latestDate] || 0;
-        return sum + convertCurrency(project.fxData, balance, account.currency, baseCurrency, latestDate);
-      }, 0);
-    }
-
-    // No account statements: cash from the bookings, incl. sale proceeds not reinvested yet
-    const derived = replayCash(filteredTransactions, (amount, currency, date) => convertCurrency(project.fxData, amount, currency, baseCurrency, date), baseCurrency);
-    return Object.entries(derived.byCurrency).reduce((sum, [currency, amount]) => sum + convertCurrency(project.fxData, amount, currency, baseCurrency), 0);
-  }, [project, filteredCashAccounts, filteredTransactions, baseCurrency]);
+  const cashBalance = useMemo(() => (
+    project ? currentCashBalance(project.fxData, filteredTransactions, filteredCashAccounts, baseCurrency) : 0
+  ), [project, filteredCashAccounts, filteredTransactions, baseCurrency]);
 
   // Gain = open positions against their cost plus what sales realized; cash is not gain
   const totalReturn = (holdingsMarketValue - holdingsCostBasis) + (realizedPnL || 0);
@@ -489,7 +416,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
     let totalValue = 0;
 
     holdings.forEach(h => {
-      const assetClass = ASSET_CLASS_BY_TYPE[(h.security.quoteType || '').toUpperCase()] || 'other';
+      const assetClass = assetClassOf(h.security.quoteType);
       const group = groups[assetClass] ?? (groups[assetClass] = { value: 0, count: 0 });
       group.value += h.value;
       group.count += 1;

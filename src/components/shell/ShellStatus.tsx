@@ -16,16 +16,17 @@ import { useT } from '@/lib/i18n';
 
 /** File state for the sidebar: a short line ("Gespeichert · 14:02") and the full detail for tooltips. */
 const useFileStatus = () => {
-    const { fileName, isModified, encryptionStatus, lastSavedAt } = useProjectStoreShallow((state) => ({
+    const { fileName, isModified, encryptionStatus, lastSavedAt, onServer } = useProjectStoreShallow((state) => ({
         fileName: state.fileName,
         isModified: state.isModified,
         encryptionStatus: state.encryptionStatus,
-        lastSavedAt: state.lastSavedAt
+        lastSavedAt: state.lastSavedAt,
+        onServer: state.storage === 'server'
     }));
     const t = useT();
     const formatters = useFormatters();
     const savedTime = lastSavedAt ? formatters.time(lastSavedAt) : null;
-    const encryption = encryptionStatus === 'encrypted' ? t.shell.file.encrypted : t.shell.file.unencrypted;
+    const encryption = onServer ? t.shell.file.onServer : encryptionStatus === 'encrypted' ? t.shell.file.encrypted : t.shell.file.unencrypted;
     const detail = isModified
         ? t.shell.file.unsaved
         : `${encryption} · ${savedTime ? t.shell.file.savedAt(savedTime) : t.shell.file.notSaved}`;
