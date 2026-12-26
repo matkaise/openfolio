@@ -1,5 +1,6 @@
 import { ProjectData, type Security, type Transaction } from '@/types/domain';
 import { parseYahooQuoteResponse, type YahooQuoteResponse } from '@/lib/schemas/api';
+import { apiUrl } from '@/lib/apiBase';
 import { createLogger } from '@/lib/logger';
 import { getTransactions } from '@/lib/domain/ledger/store';
 
@@ -53,7 +54,7 @@ const fetchYahooWithRetry = async (
     retryDelaysMs: number[]
 ): Promise<{ res: Response; transient: boolean }> => {
     for (let attempt = 0; ; attempt += 1) {
-        const res = await fetch('/api/yahoo', {
+        const res = await fetch(apiUrl('/api/yahoo'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body)
@@ -186,7 +187,7 @@ export const buildManualPriceHistory = (transactions: Transaction[], isin: strin
 const resolveSecuritySymbol = async (input: string, currency?: string, isin?: string, name?: string): Promise<ResolveTickerResult | null> => {
     if (!input) return null;
     try {
-        const res = await fetch('/api/resolve-ticker', {
+        const res = await fetch(apiUrl('/api/resolve-ticker'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ input, currency, isin, name })

@@ -2,6 +2,7 @@ import { createStore } from 'zustand/vanilla';
 import { subscribeWithSelector } from 'zustand/middleware';
 import type { MarketSyncProgress } from '@/lib/marketDataService';
 import type { ProjectEncryptionStatus } from '@/lib/projectPersistence';
+import type { ServerProjectInfo } from '@/lib/sync/serverSession';
 import type { ProjectData } from '@/types/domain';
 import { createRevisionTracker, type RevisionTracker } from './revisionTracker';
 
@@ -23,6 +24,11 @@ export interface ProjectStatus {
 
 export interface ProjectState extends ProjectStatus {
     project: ProjectData | null;
+    /** Where this installation keeps projects: files on the device or the server's database. */
+    storage: 'file' | 'server';
+    serverProjects: ServerProjectInfo[];
+    /** False until the storage mode is known and the last project was reopened. */
+    storageReady: boolean;
     /** Counts changes so a save that overlaps an edit does not mark the project as saved. */
     revisions: RevisionTracker;
 
@@ -32,6 +38,8 @@ export interface ProjectState extends ProjectStatus {
     touchProject: (updater: (prev: ProjectData) => ProjectData) => void;
     loadProject: (project: ProjectData, status?: Partial<ProjectStatus>) => void;
     setStatus: (status: Partial<ProjectStatus>) => void;
+    setStorage: (storage: 'file' | 'server', serverProjects: ServerProjectInfo[]) => void;
+    setStorageReady: () => void;
     closeProject: () => void;
 }
 
@@ -49,6 +57,9 @@ const initialStatus: ProjectStatus = {
 export const createProjectStore = () => createStore<ProjectState>()(subscribeWithSelector((set, get) => ({
     ...initialStatus,
     project: null,
+    storage: 'file',
+    serverProjects: [],
+    storageReady: false,
     revisions: createRevisionTracker(),
 
     updateProject: (updater) => {
@@ -70,6 +81,10 @@ export const createProjectStore = () => createStore<ProjectState>()(subscribeWit
     loadProject: (project, status) => set({ ...initialStatus, ...status, project }),
 
     setStatus: (status) => set(status),
+
+    setStorage: (storage, serverProjects) => set({ storage, serverProjects }),
+
+    setStorageReady: () => set({ storageReady: true }),
 
     closeProject: () => set({ ...initialStatus, project: null })
 })));

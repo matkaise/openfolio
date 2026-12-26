@@ -13,10 +13,17 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     mem_limit: 512m
-    labels:
-      - com.centurylinklabs.watchtower.scope=openfolio
+    environment:
+      # Zugang für KI-Agenten unter /mcp, nur für den Portal-Proxy. Leer = aus
+      OPENFOLIO_AGENT_TOKEN: ${OPENFOLIO_AGENT_TOKEN:-}
+    volumes:
+      - data:/data
+    networks:
+      default: {}
+      portal:
+        aliases: [openfolio-origin]
 
-  # HTTPS ist Pflicht: Dateizugriff und Zufalls-IDs gibt der Browser nur auf sicheren Seiten frei.
+  # HTTPS ist Pflicht: Zufalls-IDs und Dateizugriff gibt der Browser nur auf sicheren Seiten frei.
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -33,18 +40,12 @@ services:
     depends_on:
       web: { condition: service_healthy }
 
-  # Sucht alle 5 Minuten nach einem neuen Image und aktualisiert nur den Container "web"
-  updater:
-    image: nickfedor/watchtower:1.18.0
-    restart: unless-stopped
-    command: --interval 300 --cleanup --scope openfolio
-    environment:
-      TZ: Europe/Zurich
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    mem_limit: 128m
-    labels:
-      - com.centurylinklabs.watchtower.scope=openfolio
-
 volumes:
+  # Projekte: /data/openfolio.db. Gehört in die Datensicherung
+  data:
   caddy-data:
+
+networks:
+  # Hier hängt sich der Portal-Proxy ein, siehe docs/deployment.md
+  portal:
+    name: openfolio_portal
