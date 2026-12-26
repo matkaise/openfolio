@@ -101,7 +101,9 @@ export const buildSplitIgnoreDates = (
             byDate.set(tx.date, list);
         });
 
-        Object.entries(splits).forEach(([date, ratio]) => {
+        Object.entries(splits).forEach(([date, splitRatio]) => {
+            // The share ratios below are always >= 1, so a reverse split (0.1) is compared as 10
+            const ratio = splitRatio > 0 && splitRatio < 1 ? 1 / splitRatio : splitRatio;
             const list = byDate.get(date) || [];
             if (list.length === 0) return;
 
@@ -187,7 +189,34 @@ export const buildSplitIgnoreDates = (
     return ignoreMap;
 };
 
-// ... inside calculateHoldings function ...
+/**
+ * Splits and renames that the broker booked as a sale of the old and a purchase of the new
+ * shares on the same day (DEGIRO). They are no trades: the cost basis carries over and no gain
+ * is realized. Recognised without fees only, for the same amount, and with either the ratio of
+ * a known split or the same number of shares.
+ */
+const findShareExchanges = (txs: Transaction[], splits: Record<string, number> = {}): Map<Transaction, Transaction> => {
+    const buyBySell = new Map<Transaction, Transaction>();
+    const free = txs.filter((tx) => (isBuyType(tx.type) || tx.type === 'Sell') && tx.shares && !tx.fee && !tx.fxFee);
+    const buys = new Set(free.filter((tx) => isBuyType(tx.type)));
+    free.filter((tx) => tx.type === 'Sell').forEach((sell) => {
+        const sold = Math.abs(sell.shares!);
+        const proceeds = Math.abs(sell.amount);
+        for (const buy of buys) {
+            if (buy.date !== sell.date || buy.currency !== sell.currency) continue;
+            const ratio = Math.abs(buy.shares!) / sold;
+            const amountDiff = Math.abs(Math.abs(buy.amount) - proceeds);
+            const split = splits[sell.date];
+            const isRename = ratio === 1 && amountDiff < 0.005;
+            const isSplit = split > 0 && Math.abs(ratio / split - 1) <= 0.05 && amountDiff <= Math.max(1, proceeds * 0.02);
+            if (!isRename && !isSplit) continue;
+            buyBySell.set(sell, buy);
+            buys.delete(buy);
+            return;
+        }
+    });
+    return buyBySell;
+};
 
 /**
  * Calculates current holdings based on transactions.
@@ -281,8 +310,12 @@ export function calculateHoldings(
         holdingsMap[isin] = h;
 
         // Build Timeline: Transactions + Splits
-        const events: { date: string, type: 'Tx' | 'Split', data?: Transaction, ratio?: number }[] = [];
-        txs.forEach(tx => events.push({ date: tx.date, type: 'Tx', data: tx }));
+        const events: { date: string, type: 'Tx' | 'Split' | 'Exchange', data?: Transaction, ratio?: number }[] = [];
+        const exchanges = findShareExchanges(txs, sec?.splits);
+        const exchangeBuys = new Set(exchanges.values());
+        txs.forEach(tx => {
+            if (!exchangeBuys.has(tx)) events.push({ date: tx.date, type: exchanges.has(tx) ? 'Exchange' : 'Tx', data: tx });
+        });
 
         // Add Splits from Security (skip split days already represented in transactions)
         if (sec && sec.splits) {
@@ -294,8 +327,8 @@ export function calculateHoldings(
         }
 
         // Sort Events (same-day order: Split -> Buy -> Sell)
-        const txOrder = (event: { type: 'Tx' | 'Split'; data?: Transaction }) => {
-            if (event.type === 'Split') return 0;
+        const txOrder = (event: { type: 'Tx' | 'Split' | 'Exchange'; data?: Transaction }) => {
+            if (event.type !== 'Tx') return 0;
             const tx = event.data;
             if (tx && isBuyType(tx.type)) return 1;
             if (tx && tx.type === 'Sell') return 2;
@@ -317,8 +350,23 @@ export function calculateHoldings(
                 }
                 // The last trade price is from before the split: bring it to the new share count
                 if (ratio > 0 && fallbackPriceByIsin[isin]) fallbackPriceByIsin[isin] /= ratio;
-            } else if (event.type === 'Tx' && event.data) {
-                const tx = event.data;
+                continue;
+            }
+            if (!event.data) continue;
+            let trades = [event.data];
+            if (event.type === 'Exchange') {
+                const sold = Math.abs(event.data.shares || 0);
+                const buy = exchanges.get(event.data)!;
+                const received = Math.abs(buy.shares || 0);
+                if (h.quantity >= sold - 0.000001) {
+                    h.quantity += received - sold;
+                    if (fallbackPriceByIsin[isin]) fallbackPriceByIsin[isin] /= received / sold;
+                    continue;
+                }
+                // Earlier purchases are missing: nothing to carry over, so book it as it stands
+                trades = [event.data, buy];
+            }
+            for (const tx of trades) {
                 if (!isBuyType(tx.type) && tx.type !== 'Sell') continue;
 
                 const shares = Math.abs(tx.shares || 0);
