@@ -1,20 +1,90 @@
 "use client";
 
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Bot, Download } from 'lucide-react';
 import { useProjectActions, useProjectStore } from '@/contexts/ProjectContext';
 import { NUMBER_LOCALES, type NumberLocale } from '@/lib/format';
 import { setLanguagePreference, useLanguagePreference, useT, type LanguagePreference } from '@/lib/i18n';
 import { resolveThemePreference, type ThemePreference } from '@/lib/theme';
+import { fetchAgentLog, undoAgentCall, type AgentLogItem } from '@/lib/sync/serverSession';
 import type { ProjectSettings } from '@/types/domain';
-import { CardHeader, Field, GlassCard, Segmented, SelectInput } from '@/components/ui/primitives';
+import { useNotifications } from '@/components/ui/notifications';
+import { useFormatters } from '@/components/ui/useFormatters';
+import { Button, CardHeader, EmptyState, Field, GlassCard, ListRow, Pill, Segmented, SelectInput } from '@/components/ui/primitives';
 
 const THEMES: ThemePreference[] = ['dark', 'light', 'system'];
+
+/** Server storage only: what agents changed, with undo, and a copy of the project as a file. */
+const ServerSettings = ({ projectId }: { projectId: string }) => {
+    const t = useT();
+    const formatters = useFormatters();
+    const { notify } = useNotifications();
+    const { exportProject, saveProject } = useProjectActions();
+    const [entries, setEntries] = useState<AgentLogItem[]>([]);
+    const [failed, setFailed] = useState(false);
+    const [busy, setBusy] = useState(false);
+    // The ledger or a setting changed, maybe by an agent: read the log again
+    const project = useProjectStore((state) => state.project);
+
+    const load = useCallback(() => fetchAgentLog(projectId).then((items) => {
+        setEntries(items);
+        setFailed(false);
+    }).catch(() => setFailed(true)), [projectId]);
+
+    useEffect(() => {
+        void load();
+    }, [load, project]);
+
+    const undo = async (id: number) => {
+        setBusy(true);
+        try {
+            await saveProject(); // own unsent edits first, so they count as newer
+            const { status } = await undoAgentCall(projectId, id);
+            notify({ tone: status === 'undone' ? 'success' : 'info', title: t.settings.agents.results[status] });
+            await saveProject(); // fetches the restored values
+            await load();
+        } catch (error) {
+            notify({ tone: 'error', title: t.services.project.saveFailed, message: error instanceof Error ? error.message : '' });
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <>
+            <GlassCard>
+                <CardHeader title={t.settings.agents.title} />
+                <p className="ui-sub">{t.settings.agents.text}</p>
+                {entries.length === 0
+                    ? <EmptyState icon={<Bot size={22} />} title={failed ? t.settings.agents.loadFailed : t.settings.agents.empty} />
+                    : entries.map((entry) => (
+                        <ListRow
+                            key={entry.id}
+                            title={entry.summary}
+                            meta={`${entry.agent} · ${formatters.date(entry.created)} · ${formatters.time(entry.created)}`}
+                            trailing={entry.undoneAt
+                                ? <Pill>{t.settings.agents.undone}</Pill>
+                                : <Button size="sm" variant="tonal" disabled={busy} onClick={() => void undo(entry.id)}>{t.settings.agents.undo}</Button>}
+                        />
+                    ))}
+            </GlassCard>
+            <GlassCard>
+                <CardHeader title={t.settings.export.title} />
+                <div className="ui-stack">
+                    <p className="ui-sub">{t.settings.export.text}</p>
+                    <div><Button icon={<Download size={16} />} onClick={() => void exportProject()}>{t.settings.export.button}</Button></div>
+                </div>
+            </GlassCard>
+        </>
+    );
+};
 
 /** Settings page: appearance (theme, language, number format) and how returns are calculated. */
 export const SettingsContent = () => {
     const t = useT();
     const { updateProject } = useProjectActions();
     const settings = useProjectStore((state) => state.project?.settings);
+    const serverProjectId = useProjectStore((state) => (state.storage === 'server' ? state.project?.id : undefined));
     const languagePreference = useLanguagePreference();
     const set = (patch: Partial<ProjectSettings>) => updateProject((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
 
@@ -76,6 +146,8 @@ export const SettingsContent = () => {
                     </Field>
                 </div>
             </GlassCard>
+
+            {serverProjectId && <ServerSettings projectId={serverProjectId} />}
         </div>
     );
 };

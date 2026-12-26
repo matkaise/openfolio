@@ -93,19 +93,18 @@ export const en: Messages = {
             more: 'More'
         },
         greeting: { morning: 'Good morning', day: 'Good afternoon', evening: 'Good evening' },
-        syncActiveTitle: 'Auto sync on',
-        syncActiveText: (count: number) => `${count} ${count === 1 ? 'broker' : 'brokers'} connected. Synced when the project opens.`,
-        connectTitle: 'Connect a broker',
-        connectText: 'Pick up new bookings automatically: DEGIRO folder, IBKR, Trading 212, comdirect.',
+        navGroups: { overview: 'Overview', data: 'Data' },
+        collapseSidebar: 'Collapse sidebar',
+        expandSidebar: 'Expand sidebar',
         displayCurrency: 'Display currency',
-        appearance: 'Appearance',
-        importButton: 'Import',
-        addTransaction: '+ Transaction',
+        addTransaction: 'Add',
+        addEntriesTitle: 'Import or enter transactions',
         inDevelopment: 'In development …',
         newPortfolio: 'New portfolio',
         closeProject: 'Close project',
         searchPlaceholder: 'Search securities',
         file: {
+            onServer: 'On the server',
             untitled: 'Untitled.openfolio',
             unsaved: 'Unsaved changes',
             encrypted: 'Encrypted',
@@ -114,7 +113,9 @@ export const en: Messages = {
             notSaved: 'not saved yet',
             saveNow: 'Save now',
             saved: 'Saved',
-            saveUnsaved: 'Save (unsaved changes)'
+            saveUnsaved: 'Save (unsaved changes)',
+            savedShort: (time: string) => `Saved · ${time}`,
+            unsavedShort: 'Not saved'
         },
         refreshMarket: 'Update prices and exchange rates',
         missingFx: (currencies: string, count: number) => (
@@ -153,7 +154,19 @@ export const en: Messages = {
         wrongPassword: 'Wrong password. Please try again.',
         encrypted: 'This project is encrypted.',
         passwordMissing: 'Please enter a password.',
-        passwordMismatch: 'The passwords do not match.'
+        passwordMismatch: 'The passwords do not match.',
+        server: {
+            tagline: 'Your portfolio. Your data. On your server.',
+            createText: 'Empty project in the server database',
+            openTitle: 'Take over a project file',
+            openText: 'Read an .openfolio file into the database',
+            privacy: 'All data is in the database of your server.',
+            projectMeta: (bookings: number, date: string) => `${bookings} ${bookings === 1 ? 'booking' : 'bookings'} · changed ${date}`,
+            delete: (name: string) => `Delete ${name}`,
+            deleteTitle: 'Delete project?',
+            deleteText: (name: string) => `${name} disappears from Openfolio with all its portfolios and bookings.`,
+            deleteConfirm: 'Delete'
+        }
     },
 
     settings: {
@@ -167,7 +180,27 @@ export const en: Messages = {
         methods: { MWR: 'Money-weighted (MWR)', TWR: 'Time-weighted (TWR)' },
         smoothing: 'Smoothing',
         smoothingHint: 'Only smooths how performance charts are drawn. Key figures stay unchanged.',
-        smoothings: { '1d': '1 day', '7d': '7 days', '1m': '1 month' }
+        smoothings: { '1d': '1 day', '7d': '7 days', '1m': '1 month' },
+        agents: {
+            title: 'Changes by agents',
+            text: 'What AI agents changed in this project. Every call can be undone.',
+            empty: 'No changes yet',
+            loadFailed: 'Could not load the log',
+            undo: 'Undo',
+            undone: 'Undone',
+            results: {
+                undone: 'Change undone',
+                partly: 'Partly undone: what was changed since stays.',
+                conflict: 'Not undone: everything was changed again since.',
+                already_undone: 'This change is already undone.',
+                not_found: 'This change no longer exists.'
+            }
+        },
+        export: {
+            title: 'Project file',
+            text: 'A copy of the project as an .openfolio file, not encrypted.',
+            button: 'Download as a file'
+        }
     },
 
     ranges: {
@@ -708,6 +741,7 @@ export const en: Messages = {
 
     services: {
         invalidRequest: 'Invalid request.',
+        crossSite: 'Request from another site refused.',
         fetchFailed: 'Fetch failed.',
         unknownAction: 'Unknown action.',
         loginExpired: 'The sign-in has expired. Please start again.',
@@ -762,6 +796,9 @@ export const en: Messages = {
             outdated: 'This project file comes from an older test version of Openfolio and can no longer be read. Please create a new project and import the broker exports again.',
             openFailed: 'Could not open the file',
             saveFailed: 'Saving failed',
+            serverOpenFailed: 'Could not open the project',
+            serverRetry: 'The server cannot be reached. The changes stay in this window and Openfolio keeps trying.',
+            deleteFailed: 'Deleting failed',
             closeTitle: 'Close project?',
             closeText: 'There are unsaved changes. They will be lost when you close.',
             closeConfirm: 'Close without saving'

@@ -1,5 +1,6 @@
 import { FxData, CurrencyHistory } from '@/types/domain';
 import { parseEcbResponse } from '@/lib/schemas/api';
+import { apiUrl } from '@/lib/apiBase';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('CurrencyService');
@@ -33,19 +34,22 @@ export const CurrencyService = {
         log.info(`Starting ${mode} sync...`);
 
         try {
-            const res = await fetch(`/api/ecb?mode=${mode}`);
+            const res = await fetch(apiUrl(`/api/ecb?mode=${mode}`));
             if (!res.ok) throw new Error('Proxy fetch failed');
 
             const result = parseEcbResponse(await res.json());
             if (!result.success) throw new Error('ECB Proxy returned error');
 
             log.info(`Received ${result.count} days of data`);
+            // Nothing arrived: keep the state as it is, so the next sync still picks the right mode
+            if (result.data.length === 0) return currentFx;
 
             // Merge data
             // We need to invert the structure: ECB gives [Date -> { USD: 1.1 }]
             // We want { USD: { Date: 1.1 } }
 
             const newRates: Record<string, CurrencyHistory> = { ...currentFx.rates };
+            const touched = new Set<string>();
 
             // Ensure all currencies exist in map
             // We assume EUR is base, so we don't store EUR->EUR = 1 explicitly in history usually, 
@@ -56,8 +60,10 @@ export const CurrencyService = {
                 Object.entries(day.rates).forEach(([currency, rate]) => {
                     if (currency === 'EUR') return; // Base
 
-                    if (!newRates[currency]) {
-                        newRates[currency] = {};
+                    // Copy a history before the first write: the old one belongs to the current state
+                    if (!touched.has(currency)) {
+                        newRates[currency] = { ...(newRates[currency] || {}) };
+                        touched.add(currency);
                     }
                     newRates[currency][date] = rate;
                 });

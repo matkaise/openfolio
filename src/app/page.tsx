@@ -8,7 +8,9 @@ import {
   Calendar,
   FileText,
   Database,
-  FolderSync
+  FolderSync,
+  Plus,
+  Settings
 } from 'lucide-react';
 import { useProjectActions, useProjectData } from '@/contexts/ProjectContext';
 import { FileStatusCard, MissingFxNotice, MobileSaveButton, StartupMarketSync, SyncButton } from '@/components/shell/ShellStatus';
@@ -19,12 +21,12 @@ import { ImportContent } from '@/components/ImportContent';
 import { MultiSelectDropdown } from '@/components/MultiSelectDropdown';
 import { TransactionModal } from '@/components/TransactionModal';
 import { SecurityDetailModal } from '@/components/SecurityDetailModal';
-import { applyThemePreference, resolveThemePreference, type ThemePreference } from '@/lib/theme';
+import { applyThemePreference, resolveThemePreference } from '@/lib/theme';
 import { useT } from '@/lib/i18n';
 import { useFormatters } from '@/components/ui/useFormatters';
 import { normalizeWealthGoalSettings } from '@/lib/wealthGoalUtils';
 import { type AnalysisCache } from '@/types/portfolioView';
-import { AppSidebar, type ShellNavItem } from '@/components/shell/AppSidebar';
+import { AppSidebar, type ShellNavGroup, type ShellNavItem } from '@/components/shell/AppSidebar';
 import { SecuritySearch } from '@/components/shell/SecuritySearch';
 import { getBrokerConnections } from '@/lib/brokers/connections';
 import { calculateProjectHoldings, selectCalculationTransactions } from '@/lib/portfolioSelectors';
@@ -39,14 +41,16 @@ import { TanDialog } from '@/components/brokers/TanDialog';
 import { getTransactions } from '@/lib/domain/ledger/store';
 
 const NAV_ITEMS = [
-  { key: 'Dashboard', icon: LayoutDashboard },
-  { key: 'Portfolio', icon: Wallet },
-  { key: 'Analyse', icon: PieChart },
-  { key: 'Dividenden', icon: Calendar },
-  { key: 'Transaktionen', icon: FileText },
-  { key: 'Datenquellen', icon: Database },
-  { key: 'Broker', icon: FolderSync }
+  { key: 'Dashboard', icon: LayoutDashboard, group: 'overview' },
+  { key: 'Portfolio', icon: Wallet, group: 'overview' },
+  { key: 'Analyse', icon: PieChart, group: 'overview' },
+  { key: 'Dividenden', icon: Calendar, group: 'overview' },
+  { key: 'Transaktionen', icon: FileText, group: 'data' },
+  { key: 'Datenquellen', icon: Database, group: 'data' },
+  { key: 'Broker', icon: FolderSync, group: 'data' }
 ] as const;
+
+const NAV_GROUPS = ['overview', 'data'] as const;
 
 type NavKey = (typeof NAV_ITEMS)[number]['key'];
 type TabKey = NavKey | 'Import' | 'Einstellungen';
@@ -66,6 +70,10 @@ const TAB_PRELOAD_SEQUENCE: TabKey[] = [
 const HEADING_KEYS = ['Portfolio', 'Analyse', 'Dividenden', 'Transaktionen', 'Datenquellen', 'Broker', 'Einstellungen', 'Import'] as const;
 const hasHeading = (tab: TabKey): tab is (typeof HEADING_KEYS)[number] => (HEADING_KEYS as readonly string[]).includes(tab);
 
+/** Pages whose numbers follow the depot filter; elsewhere the filter is hidden to keep the bar calm. */
+const FILTERED_KEYS: readonly TabKey[] = ['Dashboard', 'Portfolio', 'Analyse', 'Dividenden', 'Transaktionen'];
+const usesPortfolioFilter = (tab: TabKey) => FILTERED_KEYS.includes(tab);
+
 const MOBILE_MAIN_KEYS = ['Dashboard', 'Portfolio', 'Dividenden', 'Transaktionen'] as const;
 
 export default function PortfolioApp() {
@@ -82,10 +90,10 @@ export default function PortfolioApp() {
   const [shellNow] = useState(() => new Date());
   const [isTransactionModalOpen, setIsTransactionModalOpen] = useState(false);
   const [timeRange, setTimeRange] = useState('1J');
-  const [selectedPortfolioIds, setSelectedPortfolioIds] = useState<string[]>([]);
+  const [rawSelectedPortfolioIds, setSelectedPortfolioIds] = useState<string[]>([]);
   const [selectedSecurity, setSelectedSecurity] = useState<{ isin: string; currency?: string } | null>(null);
   const [analysisCache, setAnalysisCache] = useState<AnalysisCache | null>(null);
-  const [includeDividendsInPerformance, setIncludeDividendsInPerformance] = useState(false);
+  const [includeDividendsInPerformance, setIncludeDividendsInPerformance] = useState(true);
   const [, startTransition] = useTransition();
 
   const [importTargetPortfolio, setImportTargetPortfolio] = useState<{ id: string; name: string; isNew: boolean } | null>(null);
@@ -95,15 +103,19 @@ export default function PortfolioApp() {
     project ? calculateProjectHoldings(project, selectCalculationTransactions(project, [])).holdings.length : 0
   ), [project]);
 
+  // A deleted depot drops out of the selection; an empty selection means "all"
+  const portfolios = project?.portfolios;
+  const selectedPortfolioIds = useMemo(() => {
+    const valid = new Set((portfolios || []).map((portfolio) => portfolio.id));
+    const kept = rawSelectedPortfolioIds.filter((id) => valid.has(id));
+    return kept.length === rawSelectedPortfolioIds.length ? rawSelectedPortfolioIds : kept;
+  }, [portfolios, rawSelectedPortfolioIds]);
+
   const themePreference = resolveThemePreference(project?.settings);
 
   useEffect(() => {
     applyThemePreference(themePreference);
   }, [themePreference]);
-
-  const setThemePreference = useCallback((theme: ThemePreference) => {
-    updateProject((prev) => ({ ...prev, settings: { ...prev.settings, theme } }));
-  }, [updateProject]);
 
   useEffect(() => {
     if (!isLoaded || !project?.id) return;
@@ -163,6 +175,7 @@ export default function PortfolioApp() {
 
   const handleCloseProject = useCallback(async () => {
     if (!(await closeProject())) return;
+    setSelectedPortfolioIds([]);
     setActiveTab('Dashboard');
     setVisitedTabs(['Dashboard']);
   }, [closeProject]);
@@ -230,12 +243,19 @@ export default function PortfolioApp() {
   };
 
   const brokerConnections = getBrokerConnections(project);
-  const navItems: ShellNavItem[] = NAV_ITEMS.map((item) => ({
+  const toNavItem = (item: (typeof NAV_ITEMS)[number]): ShellNavItem => ({
     key: item.key,
     label: t.shell.nav[item.key],
+    icon: item.icon,
     badge: item.key === 'Portfolio' ? holdingsCount : item.key === 'Broker' ? brokerConnections.length : undefined
+  });
+  const settingsItem: ShellNavItem = { key: 'Einstellungen', label: t.shell.nav.Einstellungen, icon: Settings };
+  const navGroups: ShellNavGroup[] = NAV_GROUPS.map((group) => ({
+    key: group,
+    label: t.shell.navGroups[group],
+    items: NAV_ITEMS.filter((item) => item.group === group).map(toNavItem)
   }));
-  navItems.push({ key: 'Einstellungen', label: t.shell.nav.Einstellungen });
+  const navItems: ShellNavItem[] = [...NAV_ITEMS.map(toNavItem), settingsItem];
   const hour = shellNow.getHours();
   const greeting = hour < 11 ? t.shell.greeting.morning : hour < 18 ? t.shell.greeting.day : t.shell.greeting.evening;
   const mobileMainKeys: readonly TabKey[] = MOBILE_MAIN_KEYS;
@@ -247,23 +267,11 @@ export default function PortfolioApp() {
       <div className="app-glow app-glow-2" aria-hidden="true" />
 
       <AppSidebar
-        items={navItems}
+        groups={navGroups}
+        footerItems={[settingsItem]}
         activeKey={activeTab}
         onNavigate={(key) => handleTabChange(key as TabKey)}
-        sync={brokerConnections.length > 0
-          ? {
-            title: t.shell.syncActiveTitle,
-            text: t.shell.syncActiveText(brokerConnections.length),
-            ok: true,
-            onClick: () => handleTabChange('Broker')
-          }
-          : {
-            title: t.shell.connectTitle,
-            text: t.shell.connectText,
-            ok: false,
-            onClick: () => handleTabChange('Broker')
-          }}
-        fileStatus={<FileStatusCard onClose={handleCloseProject} />}
+        renderFileStatus={(collapsed) => <FileStatusCard onClose={handleCloseProject} collapsed={collapsed} />}
       />
 
       <main className="app-main">
@@ -277,7 +285,7 @@ export default function PortfolioApp() {
               securities={project?.securities || {}}
               onSelect={(isin) => setSelectedSecurity({ isin })}
             />
-            {project?.portfolios && project.portfolios.length > 0 && (
+            {project?.portfolios && project.portfolios.length > 0 && usesPortfolioFilter(activeTab) && (
               <MultiSelectDropdown
                 options={project.portfolios}
                 selectedIds={selectedPortfolioIds}
@@ -302,25 +310,16 @@ export default function PortfolioApp() {
               <option value="CHF">CHF</option>
               <option value="GBP">GBP</option>
             </select>
-            <div className="app-tgl glass app-hide-mobile" role="radiogroup" aria-label={t.shell.appearance}>
-              {(['dark', 'light', 'system'] as ThemePreference[]).map((theme) => (
-                <button
-                  type="button"
-                  key={theme}
-                  role="radio"
-                  aria-checked={themePreference === theme}
-                  onClick={() => setThemePreference(theme)}
-                >
-                  {t.theme[theme]}
-                </button>
-              ))}
-            </div>
             <SyncButton />
-            <button type="button" onClick={() => handleTabChange('Import')} className="md3-tonal-btn app-hide-mobile px-4 text-sm">
-              {t.shell.importButton}
-            </button>
-            <button type="button" onClick={() => handleTabChange('Import')} className="md3-filled-btn px-4 text-sm">
-              {t.shell.addTransaction}
+            <button
+              type="button"
+              onClick={() => handleTabChange('Import')}
+              className="md3-filled-btn app-add-btn px-4 text-sm"
+              title={t.shell.addEntriesTitle}
+              aria-current={activeTab === 'Import' ? 'page' : undefined}
+            >
+              <Plus size={16} strokeWidth={2.6} aria-hidden="true" />
+              <span>{t.shell.addTransaction}</span>
             </button>
           </div>
         </header>
@@ -391,7 +390,7 @@ export default function PortfolioApp() {
                   handleTabChange(item.key as TabKey);
                 }}
               >
-                <span className="app-nav-dot" aria-hidden="true" />
+                {item.icon ? <item.icon size={18} aria-hidden="true" className="app-nav-icon" /> : <span className="app-nav-dot" aria-hidden="true" />}
                 {item.label}
               </button>
             ))}

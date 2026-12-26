@@ -163,6 +163,22 @@ describe('parseIbkrFlexXml', () => {
   });
 });
 
+describe('cash rows sharing a transactionID', () => {
+  const row = (amount: string, description: string) =>
+    `<CashTransaction accountId="U1" currency="EUR" settleDate="20240105" amount="${amount}" type="Broker Interest Paid" transactionID="77" description="${description}" levelOfDetail="DETAIL" />`;
+  const statement = (rows: string) => `<FlexStatement accountId="U1" fromDate="20240101" toDate="20240131"><CashTransactions>${rows}</CashTransactions></FlexStatement>`;
+  const fee = row('-1.83', 'BORROW FEES');
+  const interest = row('-0.21', 'SHORT CREDIT INTEREST');
+
+  it('books both, once each, also from overlapping statements', () => {
+    const file = `<FlexQueryResponse type="AF">${statement(fee + interest)}${statement(fee + interest)}</FlexQueryResponse>`;
+    const { batch } = parseIbkrFlexXml(file);
+    expect([...new Set(batch.entries.map((entry) => entry.externalId))]).toEqual(['ibkr:U1:cash:77', 'ibkr:U1:cash:77#2']);
+    const { summary } = applyImportBatch(createEmptyProject(), batch, { id: 'ib', name: 'IBKR', isNew: true });
+    expect(summary.addedMovements).toBe(2);
+  });
+});
+
 describe('Flex XML as a file import', () => {
   it('is recognised by content and reported like every other file', () => {
     const { importer, result } = readImportFiles([{ name: 'statement.xml', text: xml }]);

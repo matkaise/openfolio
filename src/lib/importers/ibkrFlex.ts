@@ -139,6 +139,17 @@ export const parseIbkrFlexXml = (xml: string): FlexParseResult => {
         return occurrence > 1 ? `${key}#${occurrence}` : key;
     };
 
+    // IBKR gives different bookings the same transactionID (borrow fee and short credit interest of
+    // a month). They get a suffix; the same booking from overlapping statements keeps its key.
+    const contentsById = new Map<string, string[]>();
+    const distinctCashId = (scope: string, id: string, content: string) => {
+        const contents = contentsById.get(scope) || [];
+        if (!contents.includes(content)) contents.push(content);
+        contentsById.set(scope, contents);
+        const position = contents.indexOf(content);
+        return position > 0 ? `${id}#${position + 1}` : id;
+    };
+
     statements.forEach(({ part, attributes }) => {
         const statementAccount = attributes.accountId || '';
         const accountOf = (row: FlexRow) => row.accountId || statementAccount;
@@ -266,7 +277,10 @@ export const parseIbkrFlexXml = (xml: string): FlexParseResult => {
                 unsupported.push({ line, label });
                 return;
             }
-            const id = usableId(row.transactionID) || numbered(`${date}|${row.type}|${row.amount}|${row.description}`);
+            const givenId = usableId(row.transactionID);
+            const id = givenId
+                ? distinctCashId(`${accountOf(row)}:${givenId}`, givenId, `${row.type}|${row.amount}|${row.currency}|${row.description}`)
+                : numbered(`${date}|${row.type}|${row.amount}|${row.description}`);
             const security = row.isin || row.symbol;
             batch.entries.push(statementEntry({
                 source: 'IBKR',

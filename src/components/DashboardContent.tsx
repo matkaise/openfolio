@@ -1,13 +1,13 @@
 ﻿import React, { useMemo, useState } from 'react';
 import { Check, PenLine, X } from 'lucide-react';
-import { calculateTWRSeries } from '@/lib/portfolioUtils';
+import { buildSplitIgnoreDates, calculateTWRSeries } from '@/lib/portfolioUtils';
 import { createHistoryInput } from '@/lib/calculations/portfolioCalculations';
 import { useWorkerComputation } from '@/lib/calculations/useWorkerComputation';
 import { buildMwrSeries, normalizeInvestedForExplicitCash, smoothPerformanceSeries } from '@/lib/performanceUtils';
 import { selectCalculationTransactions, calculateProjectHoldings, filterCashAccountsByPortfolio } from '@/lib/portfolioSelectors';
 import { convertCurrency } from '@/lib/fxUtils';
 import { resolveWealthGoalSource } from '@/lib/wealthGoalUtils';
-import { replayCash } from '@/lib/cashModel';
+import { assetClassOf, currentCashBalance, sliceHistoryByRange, type AssetClass } from '@/lib/portfolioReport';
 import { useProjectActions, useProjectData } from '@/contexts/ProjectContext';
 import { Avatar, CardHeader, Chip, Donut, GlassCard, Kpi, Pill, Segmented, toneOf } from '@/components/ui/primitives';
 import { useFormatters } from '@/components/ui/useFormatters';
@@ -16,52 +16,12 @@ import { quoteTypeLabel } from '@/lib/labels';
 import { HeroChart } from '@/components/dashboard/HeroChart';
 import { annualizedReturnFromHistory } from '@/lib/domain/performance/xirr';
 import { getBrokerConnections } from '@/lib/brokers/connections';
-import type { BrokerConnection } from '@/types/domain';
-import { parseDateOnlyUTC } from '@/lib/dateUtils';
+import type { BrokerConnection, Security, Transaction } from '@/types/domain';
+import { parseCalendarDay, splitFactorAfter } from '@/lib/dateUtils';
+import { currencySymbol, parseTypedAmount } from '@/lib/format';
 import { type DividendHistoryEntry, type EventEntry, type TransactionLike, type UpcomingDividendEntry } from '@/types/portfolioView';
 
 const EMPTY_HISTORY: { date: string; value: number; invested: number; dividend: number }[] = [];
-
-const sliceHistoryByRange = (
-  history: { date: string; value: number; invested: number; dividend: number }[],
-  range: string
-) => {
-  if (!history.length || range === 'MAX') return history;
-
-  const endDate = parseDateOnlyUTC(history[history.length - 1].date);
-  let startDate = new Date(endDate);
-
-  switch (range) {
-    case '1W':
-      startDate.setUTCDate(startDate.getUTCDate() - 7);
-      break;
-    case '1M':
-      startDate.setUTCMonth(startDate.getUTCMonth() - 1);
-      break;
-    case '6M':
-      startDate.setUTCMonth(startDate.getUTCMonth() - 6);
-      break;
-    case 'YTD':
-      startDate = new Date(Date.UTC(endDate.getUTCFullYear(), 0, 1));
-      break;
-    case '1J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 1);
-      break;
-    case '3J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 3);
-      break;
-    case '5J':
-      startDate.setUTCFullYear(startDate.getUTCFullYear() - 5);
-      break;
-    default:
-      return history;
-  }
-
-  const startMs = startDate.getTime();
-  const startIndex = history.findIndex((point) => parseDateOnlyUTC(point.date).getTime() >= startMs);
-  if (startIndex <= 0) return history;
-  return history.slice(startIndex);
-};
 
 type DashboardProps = {
   timeRange: string;
@@ -93,20 +53,6 @@ const relativeTime = (t: Messages, iso: string | undefined, nowMs: number) => {
   return t.dashboard.synced.days(Math.round(hours / 24));
 };
 
-type AssetClass = keyof Messages['assetClasses'];
-// Yahoo quote types and our own security types
-const ASSET_CLASS_BY_TYPE: Record<string, AssetClass> = {
-  EQUITY: 'stocks',
-  STOCK: 'stocks',
-  ETF: 'etfs',
-  CRYPTOCURRENCY: 'crypto',
-  CRYPTO: 'crypto',
-  MUTUALFUND: 'funds',
-  FUND: 'funds',
-  FUTURE: 'derivatives',
-  INDEX: 'indices',
-  CURRENCY: 'currencies'
-};
 const ASSET_CLASS_COLORS: Record<AssetClass, string> = {
   stocks: 'var(--c2)',
   etfs: 'var(--c1)',
@@ -220,27 +166,9 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
     ? latestKpiHistoryPoint.value
     : holdings.reduce((sum, h) => sum + h.value, 0);
 
-  const cashBalance = useMemo(() => {
-    if (!project) return 0;
-
-    const cashAccountsWithHistory = filteredCashAccounts.filter(
-      (account) => account.balanceHistory && Object.keys(account.balanceHistory).length > 0
-    );
-
-    if (cashAccountsWithHistory.length > 0) {
-      return cashAccountsWithHistory.reduce((sum, account) => {
-        const dates = Object.keys(account.balanceHistory || {}).sort();
-        if (dates.length === 0) return sum;
-        const latestDate = dates[dates.length - 1];
-        const balance = account.balanceHistory?.[latestDate] || 0;
-        return sum + convertCurrency(project.fxData, balance, account.currency, baseCurrency, latestDate);
-      }, 0);
-    }
-
-    // No account statements: cash from the bookings, incl. sale proceeds not reinvested yet
-    const derived = replayCash(filteredTransactions, (amount, currency, date) => convertCurrency(project.fxData, amount, currency, baseCurrency, date), baseCurrency);
-    return Object.entries(derived.byCurrency).reduce((sum, [currency, amount]) => sum + convertCurrency(project.fxData, amount, currency, baseCurrency), 0);
-  }, [project, filteredCashAccounts, filteredTransactions, baseCurrency]);
+  const cashBalance = useMemo(() => (
+    project ? currentCashBalance(project.fxData, filteredTransactions, filteredCashAccounts, baseCurrency) : 0
+  ), [project, filteredCashAccounts, filteredTransactions, baseCurrency]);
 
   // Gain = open positions against their cost plus what sales realized; cash is not gain
   const totalReturn = (holdingsMarketValue - holdingsCostBasis) + (realizedPnL || 0);
@@ -272,7 +200,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
 
   const saveGoalEdit = () => {
     if (!project) return;
-    const numericGoal = Number(goalInput.replace(/[^\d]/g, ''));
+    const numericGoal = parseTypedAmount(goalInput);
     if (!Number.isFinite(numericGoal) || numericGoal < 1000) return;
 
     updateProject((prev) => ({
@@ -335,7 +263,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
 
     if (dividendsTx.length > 0) {
       dividendsTx.forEach(t => {
-        const d = new Date(t.date);
+        const d = parseCalendarDay(t.date);
         const key = `${d.getFullYear()}-${d.getMonth()}`;
         // Signed: a reversal (negative dividend) reduces the total
         const amount = convertToBaseAtDate(t.amount, t.currency, t.date);
@@ -354,17 +282,30 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
         txByIsin[t.isin].push(t);
       });
 
+      // Like the dividends page: split days the broker booked as sell + buy are not applied twice
+      const splitsByIsin: Record<string, Record<string, number>> = {};
+      const securityByIsin: Record<string, Security> = {};
+      Object.keys(txByIsin).forEach((isin) => {
+        const sec = project.securities?.[isin];
+        if (!sec) return;
+        securityByIsin[isin] = sec;
+        if (sec.splits) splitsByIsin[isin] = sec.splits;
+      });
+      const splitIgnoreDates = buildSplitIgnoreDates(txByIsin as unknown as Record<string, Transaction[]>, splitsByIsin, securityByIsin);
+
       Object.keys(txByIsin).forEach(isin => {
         const sec = project.securities?.[isin];
         if (!sec || !sec.dividendHistory) return;
-        const secTx = (txByIsin[isin] || []).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        const secTx = (txByIsin[isin] || []).sort((a, b) => parseCalendarDay(a.date).getTime() - parseCalendarDay(b.date).getTime());
         const events: EventEntry[] = [];
         secTx.forEach(t => {
-          events.push({ time: new Date(t.date).getTime(), type: 'Tx', data: t });
+          events.push({ time: parseCalendarDay(t.date).getTime(), type: 'Tx', data: t });
         });
         if (sec.splits) {
+          const ignoredDates = splitIgnoreDates[isin];
           Object.entries(sec.splits).forEach(([d, r]) => {
-            events.push({ time: new Date(d).getTime(), type: 'Split', ratio: r as number });
+            if (ignoredDates && ignoredDates.has(d)) return;
+            events.push({ time: parseCalendarDay(d).getTime(), type: 'Split', ratio: r as number });
           });
         }
         events.sort((a, b) => {
@@ -375,7 +316,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
         });
 
         sec.dividendHistory.forEach((dh: DividendHistoryEntry) => {
-          const dDate = new Date(dh.date);
+          const dDate = parseCalendarDay(dh.date);
           if (dDate > today) return;
 
           let sharesAtDate = 0;
@@ -394,7 +335,8 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
           }
           if (sharesAtDate <= 0.0001) return;
 
-          const amount = convertToBaseAtDate(dh.amount * sharesAtDate, sec.currency || 'EUR', dh.date);
+          // Yahoo's amounts are adjusted for later splits; the share count is the historic one
+          const amount = convertToBaseAtDate(dh.amount * sharesAtDate * splitFactorAfter(sec.splits, dh.date), sec.currency || 'EUR', dh.date);
           const key = `${dDate.getFullYear()}-${dDate.getMonth()}`;
           if (dDate.getFullYear() === currentYear) {
             ytdValue += amount;
@@ -419,7 +361,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
 
       if (sec.upcomingDividends && Array.isArray(sec.upcomingDividends)) {
         sec.upcomingDividends.forEach((ud: UpcomingDividendEntry) => {
-          const exDate = new Date(ud.exDate);
+          const exDate = parseCalendarDay(ud.exDate);
           if (exDate.getFullYear() === currentYear && exDate > today) {
             let amount = ud.amount;
             if (!amount && sec.dividendHistory?.length) {
@@ -440,7 +382,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
 
       if (sec.dividendHistory && Array.isArray(sec.dividendHistory)) {
         sec.dividendHistory.forEach((dh: DividendHistoryEntry) => {
-          const dDate = new Date(dh.date);
+          const dDate = parseCalendarDay(dh.date);
           if (dDate.getFullYear() !== currentYear - 1) return;
           const thisYearDate = new Date(currentYear, dDate.getMonth(), dDate.getDate());
           if (thisYearDate <= today) return;
@@ -474,7 +416,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
     let totalValue = 0;
 
     holdings.forEach(h => {
-      const assetClass = ASSET_CLASS_BY_TYPE[(h.security.quoteType || '').toUpperCase()] || 'other';
+      const assetClass = assetClassOf(h.security.quoteType);
       const group = groups[assetClass] ?? (groups[assetClass] = { value: 0, count: 0 });
       group.value += h.value;
       group.count += 1;
@@ -534,7 +476,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
             </div>
             <div className="hero-row">
               <Pill tone={toneOf(dayChangeValue)} title={t.dashboard.dayChangeTitle}>
-                {dayChangeValue >= 0 ? '↑' : '↓'} {formatters.money(Math.abs(dayChangeValue))}
+                {dayChangeValue > 0 ? '↑ ' : dayChangeValue < 0 ? '↓ ' : ''}{formatters.money(Math.abs(dayChangeValue))}
               </Pill>
               <Pill tone={toneOf(dayChangePercent)}>{t.dashboard.today(formatters.percent(dayChangePercent, { sign: true }))}</Pill>
               <Pill tone="neutral" title={performanceMethod === 'TWR' ? t.dashboard.twr : t.dashboard.mwr}>
@@ -589,7 +531,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
       </GlassCard>
 
       <div className="dash-kpis anim-in anim-in-2">
-        <Kpi label={t.dashboard.invested} value={formatters.money(investedCapital, { decimals: 0 })} sub={t.dashboard.investedSub} icon="€" tone="accent" />
+        <Kpi label={t.dashboard.invested} value={formatters.money(investedCapital, { decimals: 0 })} sub={t.dashboard.investedSub} icon={currencySymbol(baseCurrency)} tone="accent" />
         <Kpi
           label={t.dashboard.gain}
           value={formatters.money(totalReturn, { decimals: 0, sign: true })}
@@ -657,7 +599,6 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
             {topHoldings.length === 0 ? (
               <p className="ui-sub">{t.dashboard.noPositions}</p>
             ) : topHoldings.map((holding) => {
-              const security = project?.securities?.[holding.security.isin];
               const weight = totalHoldingsValue > 0 ? (holding.value / totalHoldingsValue) * 100 : 0;
               return (
                 <button
@@ -666,7 +607,7 @@ export const DashboardContent = ({ timeRange, setTimeRange, selectedPortfolioIds
                   className="dash-pos"
                   onClick={() => onSelectSecurity(holding.security.isin, holding.currency)}
                 >
-                  <Avatar seed={holding.security.isin} label={security?.symbol && security.symbol !== holding.security.isin ? security.symbol : holding.security.name} />
+                  <Avatar seed={holding.security.isin} label={holding.security.name} />
                   <span style={{ minWidth: 0 }}>
                     <span className="dash-pos-name" style={{ display: 'block' }}>{holding.security.name}</span>
                     <span className="dash-pos-meta" style={{ display: 'block' }}>

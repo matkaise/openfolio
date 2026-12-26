@@ -11,7 +11,7 @@ import {
     Tooltip,
     ResponsiveContainer
 } from 'recharts';
-import { buildManualPriceHistory, securityNeedsSync } from '@/lib/marketDataService';
+import { securityNeedsSync } from '@/lib/marketDataService';
 import { getRangeStartDate, toDateKeyLocal } from '@/lib/dateUtils';
 import { BarChart3 } from 'lucide-react';
 import { Avatar, Button, CardHeader, EmptyState, Field, GlassCard, IconButton, IconTile, ListRow, Pill, Segmented, SelectInput, TextInput } from '@/components/ui/primitives';
@@ -19,9 +19,10 @@ import { Modal } from '@/components/ui/Modal';
 import { useFormatters } from '@/components/ui/useFormatters';
 import { useT } from '@/lib/i18n';
 import { SimpleAreaChart } from './SimpleAreaChart';
-import { Security, type ProjectData } from '@/types/domain';
+import { Security } from '@/types/domain';
 import { resolveTicker, searchCompanyMatches, type CompanyMatch } from '@/lib/tickerSearch';
-import { getTransactions, removePortfolioBookings } from '@/lib/domain/ledger/store';
+import { getTransactions } from '@/lib/domain/ledger/store';
+import { assignTicker, deletePortfolio, ignoreMarketData } from '@/lib/projectEdits';
 
 const isSecurityPending = (sec: Security, nowMs: number) => securityNeedsSync(sec, new Date(nowMs));
 
@@ -142,82 +143,11 @@ export const DataSourcesContent = () => {
         const next = symbol.trim().toUpperCase();
         if (!next) return;
         if (!project) return;
-        const now = new Date().toISOString();
-
-        // Pure: used for the state update and, on the current project, for the sync below.
-        const applyTicker = (prev: ProjectData): ProjectData => {
-            const current = prev.securities[sec.isin];
-            if (!current) return prev;
-
-            const updatedSecurity: Security = {
-                ...current,
-                symbol: next,
-                name: options?.name || current.name,
-                currency: options?.currency || current.currency,
-                symbolStatus: 'resolved',
-                symbolSource: options?.source || 'manual',
-                symbolLastTried: now,
-                ignoreMarketData: false,
-                quoteType: undefined,
-                priceHistory: {},
-                splits: {},
-                dividendHistory: [],
-                upcomingDividends: [],
-                dividendHistorySynced: false,
-                lastSync: undefined,
-                marketCap: undefined,
-                trailingPE: undefined,
-                dividendYield: undefined,
-                fiftyTwoWeekHigh: undefined,
-                fiftyTwoWeekLow: undefined,
-                totalRevenue: undefined,
-                forwardPE: undefined,
-                epsTrailingTwelveMonths: undefined,
-                epsForward: undefined,
-                earningsHistory: undefined,
-                annualDividendRate: undefined,
-                country: undefined,
-                sector: undefined,
-                industry: undefined
-            };
-
-            return {
-                ...prev,
-                securities: {
-                    ...prev.securities,
-                    [sec.isin]: updatedSecurity
-                },
-                modified: now
-            };
-        };
-
-        updateProject(applyTicker);
-        void syncMarket(true, { projectOverride: applyTicker(project) });
+        updateProject((prev) => assignTicker(prev, sec.isin, next, options));
+        void syncMarket(true);
     };
 
-    const handleIgnoreSecurity = (sec: Security) => {
-        updateProject(prev => {
-            const current = prev.securities[sec.isin];
-            if (!current) return prev;
-            const manualHistory = buildManualPriceHistory(getTransactions(prev), sec.isin);
-            return {
-                ...prev,
-                securities: {
-                    ...prev.securities,
-                    [sec.isin]: {
-                        ...current,
-                        ignoreMarketData: true,
-                        symbolStatus: 'ignored',
-                        priceHistory: { ...(current.priceHistory || {}), ...manualHistory },
-                        dividendHistory: current.dividendHistory || [],
-                        upcomingDividends: current.upcomingDividends || [],
-                        dividendHistorySynced: true
-                    }
-                },
-                modified: new Date().toISOString()
-            };
-        });
-    };
+    const handleIgnoreSecurity = (sec: Security) => updateProject((prev) => ignoreMarketData(prev, sec.isin));
 
     const openCompanySearch = (sec: Security) => {
         setActiveSearchSecurity(sec);
@@ -297,16 +227,7 @@ export const DataSourcesContent = () => {
     };
 
     const handleDeletePortfolio = (portfolioId: string) => {
-        updateProject(prev => {
-            const portfolios = (prev.portfolios || []).filter(p => p.id !== portfolioId);
-            const cashAccounts = (prev.cashAccounts || []).filter(a => a.portfolioId !== portfolioId);
-            return {
-                ...removePortfolioBookings(prev, portfolioId),
-                portfolios,
-                cashAccounts,
-                modified: new Date().toISOString()
-            };
-        });
+        updateProject((prev) => deletePortfolio(prev, portfolioId));
         setPortfolioToDelete(null);
     };
 
@@ -329,7 +250,11 @@ export const DataSourcesContent = () => {
             <div className="ui-grid-2" style={{ alignItems: 'start' }}>
                 <GlassCard>
                     <CardHeader title={t.dataSources.ecbTitle}>
-                        {isSyncing ? <Pill tone="accent"><Loader2 size={12} className="animate-spin" />{t.dataSources.updating}</Pill> : <Pill tone="up"><CheckCircle size={12} />{t.dataSources.upToDate}</Pill>}
+                        {isSyncing
+                            ? <Pill tone="accent"><Loader2 size={12} className="animate-spin" />{t.dataSources.updating}</Pill>
+                            : project?.fxData.lastUpdated
+                                ? <Pill tone="up"><CheckCircle size={12} />{t.dataSources.upToDate}</Pill>
+                                : <Pill>{t.dataSources.never}</Pill>}
                     </CardHeader>
                     <p className="ui-text">{t.dataSources.ecbText}</p>
                     <div className="ui-status-row">

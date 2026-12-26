@@ -3,7 +3,7 @@ import { Activity, CalendarCheck, Coins, PiggyBank, Timer } from 'lucide-react';
 import { selectCalculationTransactions, calculateProjectHoldings } from '@/lib/portfolioSelectors';
 import { buildSplitIgnoreDates } from '@/lib/portfolioUtils';
 import { convertCurrency } from '@/lib/fxUtils';
-import { getRangeStartDate, toDateKeyLocal } from '@/lib/dateUtils';
+import { getRangeStartDate, parseCalendarDay, splitFactorAfter, toDateKeyLocal } from '@/lib/dateUtils';
 import { useProjectData } from '@/contexts/ProjectContext';
 import { SimpleAreaChart } from '@/components/SimpleAreaChart';
 import { useFormatters } from '@/components/ui/useFormatters';
@@ -25,7 +25,7 @@ const DividendListModal = ({
   isOpen: boolean;
   onClose: () => void;
   title: string;
-  items: { id: string; name: string; date: string; amount: number; type: string }[];
+  items: { id: string; isin?: string; name: string; date: string; amount: number; type: string }[];
 }) => {
   const formatters = useFormatters();
   const t = useT();
@@ -35,7 +35,7 @@ const DividendListModal = ({
         {items.map((item) => (
           <ListRow
             key={item.id}
-            leading={<Avatar seed={item.name} label={item.name} size={38} />}
+            leading={<Avatar seed={item.isin || item.name} label={item.name} size={38} />}
             title={item.name}
             meta={<span>{formatters.date(item.date)} · {t.dividends.types[item.type as DividendKind] ?? item.type}</span>}
             trailing={<span className="ui-row-value is-up">{formatters.money(item.amount, { sign: true })}</span>}
@@ -52,7 +52,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
   const [historyRange, setHistoryRange] = useState<'5Y' | 'MAX'>('5Y');
   const [dividendListModal, setDividendListModal] = useState<{
     title: string;
-    items: { id: string; name: string; date: string; amount: number; type: string }[];
+    items: { id: string; isin?: string; name: string; date: string; amount: number; type: string }[];
   } | null>(null);
   const [cumulativeRange, setCumulativeRange] = useState<'1M' | '6M' | 'YTD' | '1J' | '3J' | '5J' | 'MAX'>('1J');
   const baseCurrency = project?.settings.baseCurrency || 'EUR';
@@ -108,16 +108,20 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
     };
 
     // Group actual dividends (converted to base currency)
+    let hasCurrentActual = false;
+    let hasLastActual = false;
     dividends.forEach(d => {
-      const date = new Date(d.date);
+      const date = parseCalendarDay(d.date);
       const year = date.getFullYear();
       const month = date.getMonth();
       const amount = convertDividendToBase(d.amount, d.currency, d.date);
 
       if (year === currentYear) {
         sumCurrentActual += amount;
+        hasCurrentActual = true;
       } else if (year === lastYear) {
         sumLastActual += amount;
+        hasLastActual = true;
       }
 
       // Populate Full Map
@@ -140,7 +144,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
     );
 
     // --- FORECAST LOGIC (History & Upcoming Based) ---
-    const forecastEvents: { date: Date, amount: number, name: string, ticker: string, debug?: string }[] = [];
+    const forecastEvents: { date: Date, amount: number, name: string, ticker: string, isin: string, debug?: string }[] = [];
     const monthlyForecastMap: Record<number, number> = {}; // Month -> Amount
 
     holdings.forEach(h => {
@@ -171,7 +175,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       // 1. Check Upcoming Dividends (Confirmed)
       if (sec.upcomingDividends && Array.isArray(sec.upcomingDividends)) {
         sec.upcomingDividends.forEach((ud: UpcomingDividendEntry) => {
-          const exDate = new Date(ud.exDate);
+          const exDate = parseCalendarDay(ud.exDate);
           if (exDate.getFullYear() === currentYear && exDate > new Date()) {
             let amount = ud.amount;
             // If amount is missing, infer from latest history
@@ -189,6 +193,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
                 amount: finalVal,
                 name: sec.name,
                 ticker: sec.symbol || sec.isin,
+                isin: sec.isin,
                 debug: `${shares}x ~${amount.toFixed(2)} ${secCurrency}`
               });
               monthlyForecastMap[exDate.getMonth()] = (monthlyForecastMap[exDate.getMonth()] || 0) + finalVal;
@@ -203,7 +208,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       // Only look for months > currentMonth.
       if (sec.dividendHistory && Array.isArray(sec.dividendHistory)) {
         sec.dividendHistory.forEach((dh: DividendHistoryEntry) => {
-          const dDate = new Date(dh.date);
+          const dDate = parseCalendarDay(dh.date);
           if (dDate.getFullYear() === lastYear) {
             // Check if this "slot" is in the future for current year
             // e.g. Last year paid on Sept 15. Today is Feb. 
@@ -215,7 +220,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
             // Better: check if `forecastEvents` already has an entry for this stock in this month.
 
             if (thisYearDate > new Date()) {
-              const hasUpcoming = forecastEvents.some(e => e.ticker === sec.symbol && e.date.getMonth() === dDate.getMonth());
+              const hasUpcoming = forecastEvents.some(e => e.ticker === (sec.symbol || sec.isin) && e.date.getMonth() === dDate.getMonth());
               if (!hasUpcoming) {
                 const totalPayout = dh.amount * shares;
                 const finalVal = convertToBaseLatest(totalPayout, secCurrency);
@@ -225,6 +230,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
                   amount: finalVal,
                   name: sec.name,
                   ticker: sec.symbol || sec.isin,
+                  isin: sec.isin,
                   debug: `Hist(${dDate.toLocaleDateString()}): ${shares}x ${dh.amount} ${secCurrency}`
                 });
                 monthlyForecastMap[dDate.getMonth()] = (monthlyForecastMap[dDate.getMonth()] || 0) + finalVal;
@@ -247,7 +253,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
     const annualTheoreticalMap: Record<number, number> = {};  // Year -> Amount
     const monthlyTheoreticalAllMap: Record<string, number> = {}; // Full history map
     const annualTheoreticalAllMap: Record<number, number> = {};  // Full history map
-    const theoreticalRecent: { id: string; name: string; date: string; amount: number; type: string; sortKey: number }[] = [];
+    const theoreticalRecent: { id: string; isin: string; name: string; date: string; amount: number; type: string; sortKey: number }[] = [];
     const today = new Date();
 
     // 1. Identify all securities involved in transactions
@@ -280,13 +286,13 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       const secTx = (txByIsin[isin] || []).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
       const events: EventEntry[] = [];
       secTx.forEach(t => {
-        events.push({ time: new Date(t.date).getTime(), type: 'Tx', data: t });
+        events.push({ time: parseCalendarDay(t.date).getTime(), type: 'Tx', data: t });
       });
       if (sec.splits) {
         const ignoredDates = splitIgnoreDates[isin];
         Object.entries(sec.splits).forEach(([d, r]) => {
           if (ignoredDates && ignoredDates.has(d)) return;
-          events.push({ time: new Date(d).getTime(), type: 'Split', ratio: r as number });
+          events.push({ time: parseCalendarDay(d).getTime(), type: 'Split', ratio: r as number });
         });
       }
       events.sort((a, b) => {
@@ -300,9 +306,11 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       // Optimization: Pre-filter dividends? Or just check date.
 
       sec.dividendHistory.forEach((dh: DividendHistoryEntry) => {
-        const dDate = new Date(dh.date);
+        const dDate = parseCalendarDay(dh.date);
         const month = dDate.getMonth();
         const year = dDate.getFullYear();
+        // Only paid dividends belong to the history; future ones are in the forecast
+        if (dDate > today) return;
 
         // CALCULATE SHARES AT DATE (dDate)
         // Sum buys/sells where date < dDate (Ex-Date usually determines entitlement, assuming dh.date is Ex-Date or Pay-Date close enough)
@@ -328,7 +336,8 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
         if (sharesAtDate <= 0.0001) return; // No shares held at this time
 
         const secCurrency = sec.currency || 'EUR';
-        const amount = convertToBase(dh.amount * sharesAtDate, secCurrency, dh.date);
+        // Yahoo's amounts are adjusted for later splits; the share count is the historic one
+        const amount = convertToBase(dh.amount * sharesAtDate * splitFactorAfter(sec.splits, dh.date), secCurrency, dh.date);
 
         // Populate Full Maps
         monthlyTheoreticalAllMap[`${year}-${month}`] = (monthlyTheoreticalAllMap[`${year}-${month}`] || 0) + amount;
@@ -344,6 +353,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
         if (dDate <= today) {
           theoreticalRecent.push({
             id: `${isin}-${dh.date}`,
+            isin,
             name: sec.name || isin,
             date: toDateKeyLocal(dDate),
             amount,
@@ -367,12 +377,13 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       // Create 5-year values
       const yearsData = comparisonYears.map(year => {
         // Use Actual if available, otherwise Theoretical
-        const actual = monthlyHistoryMap[`${year}-${monthIndex}`] || 0;
-        const theoretical = monthlyTheoreticalMap[`${year}-${monthIndex}`] || 0;
+        // Booked dividends win, also when they net out negative (a reversal)
+        const key = `${year}-${monthIndex}`;
+        const theoretical = monthlyTheoreticalMap[key] || 0;
 
         return {
           year,
-          amount: actual > 0 ? actual : theoretical
+          amount: key in monthlyHistoryMap ? monthlyHistoryMap[key] : theoretical
         };
       });
 
@@ -390,6 +401,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
         name: e.name,
         amount: e.amount,
         ticker: e.ticker,
+        isin: e.isin,
         type: 'forecast' as DividendKind,
         debug: e.debug
       }));
@@ -399,6 +411,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
       .map(d => ({
         id: d.id,
+        isin: d.isin || '',
         name: d.name || d.isin,
         date: toDateKeyLocal(new Date(d.date)),
         amount: convertDividendToBase(d.amount, d.currency, d.date),
@@ -418,8 +431,8 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
     // Given we built `projectedAnnual` quite carefully:
     const sumCurrentTheoretical = annualTheoreticalAllMap[currentYear] || 0;
     const sumLastTheoretical = annualTheoreticalAllMap[lastYear] || 0;
-    const receivedCurrentYear = sumCurrentActual > 0 ? sumCurrentActual : sumCurrentTheoretical;
-    const receivedLastYear = sumLastActual > 0 ? sumLastActual : sumLastTheoretical;
+    const receivedCurrentYear = hasCurrentActual ? sumCurrentActual : sumCurrentTheoretical;
+    const receivedLastYear = hasLastActual ? sumLastActual : sumLastTheoretical;
 
     const totalProjected = (receivedCurrentYear + estimatedRest); // Mix of YTD actuals + Future Forecast
     // Or we can construct strict "Forward Annual Dividend" sum.
@@ -433,7 +446,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
 
     // 1. From Transactions
     dividends.forEach(d => {
-      const y = new Date(d.date).getFullYear();
+      const y = parseCalendarDay(d.date).getFullYear();
       const amount = convertDividendToBase(d.amount, d.currency, d.date);
       annualHistoryMap[y] = (annualHistoryMap[y] || 0) + amount;
       yearsSet.add(y);
@@ -451,7 +464,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
     // Let's iterate over theoretical years
     Object.keys(annualTheoreticalAllMap).forEach(yStr => {
       const y = parseInt(yStr);
-      if (!annualHistoryMap[y]) {
+      if (!(y in annualHistoryMap)) {
         annualHistoryMap[y] = annualTheoreticalAllMap[y];
         yearsSet.add(y);
       }
@@ -475,9 +488,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
       ...Object.keys(monthlyHistoryAllMap)
     ]);
     Array.from(combinedKeys).forEach(key => {
-      const actual = monthlyHistoryAllMap[key] || 0;
-      const theoretical = monthlyTheoreticalAllMap[key] || 0;
-      combinedMonthlyMap[key] = actual > 0 ? actual : theoretical;
+      combinedMonthlyMap[key] = key in monthlyHistoryAllMap ? monthlyHistoryAllMap[key] : (monthlyTheoreticalAllMap[key] || 0);
     });
 
     return {
@@ -593,17 +604,17 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
   const currentYear = new Date().getFullYear();
   const changeVsLastYear = receivedLastYear > 0 ? ((receivedCurrentYear - receivedLastYear) / receivedLastYear) * 100 : 0;
   const RANGE_OPTIONS = (['1M', '6M', 'YTD', '1J', '3J', '5J', 'MAX'] as const).map((value) => ({ value, label: t.ranges.short[value] }));
-  const showAll = (title: string, items: { id: string; name: string; date: string; amount: number; type: string }[]) => setDividendListModal({ title, items });
+  const showAll = (title: string, items: { id: string; isin?: string; name: string; date: string; amount: number; type: string }[]) => setDividendListModal({ title, items });
 
   const yearlyMax = Math.max(...yearlyDisplayData.map((d) => d.amount), 0) * 1.1 || 1;
   const monthlyMax = Math.max(...monthlyData.flatMap((d) => d.years.map((y) => y.amount)), 0) * 1.1 || 1;
 
-  const paymentRows = (items: { key: string; name: string; date: string; type: string; amount: number }[]) => (
+  const paymentRows = (items: { key: string; isin?: string; name: string; date: string; type: string; amount: number }[]) => (
     <div className="ui-rows">
       {items.map((item) => (
         <ListRow
           key={item.key}
-          leading={<Avatar seed={item.name} label={item.name} size={38} />}
+          leading={<Avatar seed={item.isin || item.name} label={item.name} size={38} />}
           title={item.name}
           meta={<span>{formatters.date(item.date)} · {t.dividends.types[item.type as DividendKind] ?? item.type}</span>}
           trailing={<span className="ui-row-value is-up">{formatters.money(item.amount, { sign: true })}</span>}
@@ -677,7 +688,9 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
             yearlyDisplayData.map((d) => (
               <div key={d.year} className="ui-bar-col">
                 <div className="ui-bar-group">
-                  <div className={`ui-bar is-wide${d.isCurrent ? ' is-current' : ''}`} style={{ height: `${(d.amount / yearlyMax) * 100}%` }} />
+                  <div className={`ui-bar is-wide${d.isCurrent ? ' is-current' : ''}`} style={{ height: `${(d.amount / yearlyMax) * 100}%` }}>
+                    {d.amount > 0 && <span className="ui-bar-value">{formatters.money(d.amount, { decimals: 0 })}</span>}
+                  </div>
                 </div>
                 <span className="ui-bar-label">{d.year}</span>
                 <div className="ui-bar-tip glass">
@@ -709,7 +722,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
         <GlassCard>
           <CardHeader title={t.dividends.upcoming}>
             {upcomingDividends.length > 5 && (
-              <button type="button" className="ui-link" onClick={() => showAll(t.dividends.upcoming, upcomingDividends.map((div, i) => ({ id: `${div.ticker}-${div.date}-${i}`, name: div.name, date: div.date, amount: div.amount, type: div.type })))}>
+              <button type="button" className="ui-link" onClick={() => showAll(t.dividends.upcoming, upcomingDividends.map((div, i) => ({ id: `${div.ticker}-${div.date}-${i}`, isin: div.isin, name: div.name, date: div.date, amount: div.amount, type: div.type })))}>
                 {t.dividends.showAll(upcomingDividends.length)}
               </button>
             )}
@@ -717,14 +730,14 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
           {upcomingDividends.length === 0 ? (
             <EmptyState icon={<CalendarCheck size={22} />} title={t.dividends.noUpcomingTitle} text={t.dividends.noUpcomingText} />
           ) : (
-            paymentRows(upcomingDividends.slice(0, 5).map((div, i) => ({ key: `${div.ticker}-${div.date}-${i}`, name: div.name, date: div.date, type: div.type, amount: div.amount })))
+            paymentRows(upcomingDividends.slice(0, 5).map((div, i) => ({ key: `${div.ticker}-${div.date}-${i}`, isin: div.isin, name: div.name, date: div.date, type: div.type, amount: div.amount })))
           )}
         </GlassCard>
 
         <GlassCard>
           <CardHeader title={t.dividends.history}>
             {recentDividends.length > 5 && (
-              <button type="button" className="ui-link" onClick={() => showAll(t.dividends.history, recentDividends.map((div) => ({ id: div.id, name: div.name || '', date: div.date, amount: div.amount, type: div.type })))}>
+              <button type="button" className="ui-link" onClick={() => showAll(t.dividends.history, recentDividends.map((div) => ({ id: div.id, isin: div.isin, name: div.name || '', date: div.date, amount: div.amount, type: div.type })))}>
                 {t.dividends.showAll(recentDividends.length)}
               </button>
             )}
@@ -732,7 +745,7 @@ export const DividendenContent = ({ selectedPortfolioIds }: { selectedPortfolioI
           {recentDividends.length === 0 ? (
             <EmptyState icon={<Coins size={22} />} title={t.dividends.noHistoryTitle} text={t.dividends.noHistoryText} />
           ) : (
-            paymentRows(recentDividends.slice(0, 5).map((div) => ({ key: div.id, name: div.name || '', date: div.date, type: div.type, amount: div.amount })))
+            paymentRows(recentDividends.slice(0, 5).map((div) => ({ key: div.id, isin: div.isin, name: div.name || '', date: div.date, type: div.type, amount: div.amount })))
           )}
         </GlassCard>
       </div>
