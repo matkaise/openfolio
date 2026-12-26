@@ -1,5 +1,5 @@
 import { statementEntry, tradeEntry, type StatementType } from './entries';
-import type { ImportRowNote } from './fileImport';
+import { batchPeriod, FileImportError, type FileImporter, type ImportRowNote } from './fileImport';
 import { emptyImportBatch, type ImportBatch } from './importBatch';
 
 // Interactive Brokers Activity Flex Query (XML). Bookings come from Trades, CashTransactions
@@ -139,6 +139,17 @@ export const parseIbkrFlexXml = (xml: string): FlexParseResult => {
         return occurrence > 1 ? `${key}#${occurrence}` : key;
     };
 
+    // IBKR gives different bookings the same transactionID (borrow fee and short credit interest of
+    // a month). They get a suffix; the same booking from overlapping statements keeps its key.
+    const contentsById = new Map<string, string[]>();
+    const distinctCashId = (scope: string, id: string, content: string) => {
+        const contents = contentsById.get(scope) || [];
+        if (!contents.includes(content)) contents.push(content);
+        contentsById.set(scope, contents);
+        const position = contents.indexOf(content);
+        return position > 0 ? `${id}#${position + 1}` : id;
+    };
+
     statements.forEach(({ part, attributes }) => {
         const statementAccount = attributes.accountId || '';
         const accountOf = (row: FlexRow) => row.accountId || statementAccount;
@@ -266,7 +277,10 @@ export const parseIbkrFlexXml = (xml: string): FlexParseResult => {
                 unsupported.push({ line, label });
                 return;
             }
-            const id = usableId(row.transactionID) || numbered(`${date}|${row.type}|${row.amount}|${row.description}`);
+            const givenId = usableId(row.transactionID);
+            const id = givenId
+                ? distinctCashId(`${accountOf(row)}:${givenId}`, givenId, `${row.type}|${row.amount}|${row.currency}|${row.description}`)
+                : numbered(`${date}|${row.type}|${row.amount}|${row.description}`);
             const security = row.isin || row.symbol;
             batch.entries.push(statementEntry({
                 source: 'IBKR',
@@ -347,6 +361,42 @@ export const parseIbkrFlexXml = (xml: string): FlexParseResult => {
         ignored,
         unsupported
     };
+};
+
+/** The same Flex XML as the Flex Web Service delivers, saved by hand from Client Portal. */
+export const ibkrFlexFileImporter: FileImporter = {
+    id: 'ibkr',
+    broker: 'Interactive Brokers',
+    formats: ['XML'],
+    accept: '.xml',
+    sources: [
+        { label: 'IBKR Guides: Activity Flex Query', url: 'https://www.ibkrguides.com/orgportal/performanceandstatements/activityflex.htm' },
+        { label: 'IBKR Guides: Run a Flex Query', url: 'https://www.ibkrguides.com/orgportal/performanceandstatements/runflex.htm' },
+        { label: 'IBKR Reporting Reference: Trades', url: 'https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm' },
+        { label: 'Portfolio Performance: IBFlexStatementExtractor', url: 'https://github.com/portfolio-performance/portfolio/tree/de1e4645b68b76f33b577a187295c4f4304d0204/name.abuchen.portfolio/src/name/abuchen/portfolio/datatransfer/ibflex' }
+    ],
+    verified: '2026-10-30',
+    detect: (text) => {
+        const root = /<FlexQueryResponse\b([^>]*)>/.exec(text);
+        if (!root || !/<FlexStatement[\s>]/.test(text)) return null;
+        const type = /\btype="([^"]*)"/.exec(root[1])?.[1];
+        return !type || type === 'AF' ? 'activity' : null; // AF = Activity Flex, TCF = Trade Confirmation Flex
+    },
+    parse: (text) => {
+        const parsed = parseIbkrFlexXml(text);
+        if (parsed.accounts.length > 1) throw new FileImportError('severalAccounts');
+        return {
+            batch: parsed.batch,
+            report: {
+                importerId: 'ibkr',
+                variant: 'activity',
+                period: parsed.period ? { from: parsed.period.from, to: parsed.period.to } : batchPeriod(parsed.batch),
+                rows: parsed.rows,
+                ignored: parsed.ignored,
+                unsupported: parsed.unsupported
+            }
+        };
+    }
 };
 
 // --- Flex Web Service answers ---
